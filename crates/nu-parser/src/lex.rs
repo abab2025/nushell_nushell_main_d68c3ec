@@ -51,7 +51,7 @@ impl BlockKind {
 }
 
 // A baseline token is terminated if it's not nested inside of a paired
-// delimiter and the next character is one of: `|`, `;`, `#` or any
+// delimiter and the next character is one of: `|`, `;` or any
 // whitespace.
 fn is_item_terminator(
     block_level: &[BlockKind],
@@ -115,6 +115,7 @@ pub fn lex_item(
     //   character (whitespace, `|`, `;` or `#`) is encountered, the baseline
     //   token is done.
     // - Otherwise, accumulate the character into the current baseline token.
+    let mut previous_char = None;
     while let Some(c) = input.get(*curr_offset) {
         let c = *c;
 
@@ -147,11 +148,12 @@ pub fn lex_item(
                 // Also need to check to make sure we aren't escaped
                 quote_start = None;
             }
-        } else if c == b'#' {
-            if is_item_terminator(&block_level, c, additional_whitespace, special_tokens) {
-                break;
-            }
-            in_comment = true;
+        } else if c == b'#' && !in_comment {
+            // To start a comment, It either need to be the first character of the token or prefixed with whitespace.
+            in_comment = previous_char
+                .map(char::from)
+                .map(char::is_whitespace)
+                .unwrap_or(true);
         } else if c == b'\n' || c == b'\r' {
             in_comment = false;
             if is_item_terminator(&block_level, c, additional_whitespace, special_tokens) {
@@ -192,9 +194,9 @@ pub fn lex_item(
             } else {
                 // We encountered a closing `}` delimiter, but the last opening
                 // delimiter was not a `{`. This is an error.
+                *curr_offset += 1;
                 let span = Span::new(span_offset + token_start, span_offset + *curr_offset);
 
-                *curr_offset += 1;
                 return (
                     Token {
                         contents: TokenContents::Item,
@@ -203,7 +205,7 @@ pub fn lex_item(
                     Some(ParseError::Unbalanced(
                         "{".to_string(),
                         "}".to_string(),
-                        Span::new(span.end, span.end + 1),
+                        Span::new(span.end - 1, span.end),
                     )),
                 );
             }
@@ -217,9 +219,9 @@ pub fn lex_item(
             } else {
                 // We encountered a closing `)` delimiter, but the last opening
                 // delimiter was not a `(`. This is an error.
+                *curr_offset += 1;
                 let span = Span::new(span_offset + token_start, span_offset + *curr_offset);
 
-                *curr_offset += 1;
                 return (
                     Token {
                         contents: TokenContents::Item,
@@ -228,7 +230,7 @@ pub fn lex_item(
                     Some(ParseError::Unbalanced(
                         "(".to_string(),
                         ")".to_string(),
-                        Span::new(span.end, span.end + 1),
+                        Span::new(span.end - 1, span.end),
                     )),
                 );
             }
@@ -254,6 +256,7 @@ pub fn lex_item(
         }
 
         *curr_offset += 1;
+        previous_char = Some(c);
     }
 
     let span = Span::new(span_offset + token_start, span_offset + *curr_offset);
@@ -556,16 +559,16 @@ fn lex_internal(
             curr_offset += 1;
 
             // If the next character is `|`, we're looking at a `||`.
-            if let Some(c) = state.input.get(curr_offset) {
-                if *c == b'|' {
-                    let idx = curr_offset;
-                    curr_offset += 1;
-                    state.output.push(Token::new(
-                        TokenContents::PipePipe,
-                        Span::new(state.span_offset + prev_idx, state.span_offset + idx + 1),
-                    ));
-                    continue;
-                }
+            if let Some(c) = state.input.get(curr_offset)
+                && *c == b'|'
+            {
+                let idx = curr_offset;
+                curr_offset += 1;
+                state.output.push(Token::new(
+                    TokenContents::PipePipe,
+                    Span::new(state.span_offset + prev_idx, state.span_offset + idx + 1),
+                ));
+                continue;
             }
 
             // Otherwise, it's just a regular `|` token.

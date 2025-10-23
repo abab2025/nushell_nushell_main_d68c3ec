@@ -1,5 +1,5 @@
 use nu_engine::command_prelude::*;
-use nu_protocol::{engine::StateWorkingSet, OutDest};
+use nu_protocol::{ByteStreamSource, OutDest, engine::StateWorkingSet};
 
 #[derive(Clone)]
 pub struct Ignore;
@@ -32,8 +32,14 @@ impl Command for Ignore {
         _engine_state: &EngineState,
         _stack: &mut Stack,
         _call: &Call,
-        input: PipelineData,
+        mut input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
+        if let PipelineData::ByteStream(stream, _) = &mut input {
+            #[cfg(feature = "os")]
+            if let ByteStreamSource::Child(child) = stream.source_mut() {
+                child.ignore_error(true);
+            }
+        }
         input.drain()?;
         Ok(PipelineData::empty())
     }
@@ -48,7 +54,7 @@ impl Command for Ignore {
         Ok(PipelineData::empty())
     }
 
-    fn examples(&self) -> Vec<Example> {
+    fn examples(&self) -> Vec<Example<'_>> {
         vec![Example {
             description: "Ignore the output of an echo command",
             example: "echo done | ignore",

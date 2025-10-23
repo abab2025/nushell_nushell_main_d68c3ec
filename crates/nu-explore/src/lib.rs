@@ -9,17 +9,17 @@ mod views;
 
 use anyhow::Result;
 use commands::{ExpandCmd, HelpCmd, NuCmd, QuitCmd, TableCmd, TryCmd};
+use crossterm::terminal::size;
 pub use default_context::add_explore_context;
 pub use explore::Explore;
 use explore::ExploreConfig;
 use nu_common::{collect_pipeline, has_simple_value};
 use nu_protocol::{
-    engine::{EngineState, Stack},
     PipelineData, Value,
+    engine::{EngineState, Stack},
 };
 use pager::{Page, Pager, PagerConfig};
 use registry::CommandRegistry;
-use terminal_size::{Height, Width};
 use views::{BinaryView, Orientation, Preview, RecordView};
 
 mod util {
@@ -79,10 +79,10 @@ fn create_record_view(
         view.set_top_layer_orientation(Orientation::Left);
     }
 
-    if config.tail {
-        if let Some((Width(w), Height(h))) = terminal_size::terminal_size() {
-            view.tail(w, h);
-        }
+    if config.tail
+        && let Ok((w, h)) = size()
+    {
+        view.tail(w, h);
     }
 
     Some(Page::new(view, true))

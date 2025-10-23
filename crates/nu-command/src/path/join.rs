@@ -10,9 +10,9 @@ struct Arguments {
 impl PathSubcommandArguments for Arguments {}
 
 #[derive(Clone)]
-pub struct SubCommand;
+pub struct PathJoin;
 
-impl Command for SubCommand {
+impl Command for PathJoin {
     fn name(&self) -> &str {
         "path join"
     }
@@ -74,7 +74,7 @@ the output of 'path parse' and 'path split' subcommands."#
     }
 
     #[cfg(windows)]
-    fn examples(&self) -> Vec<Example> {
+    fn examples(&self) -> Vec<Example<'_>> {
         vec![
             Example {
                 description: "Append a filename to a path",
@@ -92,8 +92,7 @@ the output of 'path parse' and 'path split' subcommands."#
                 result: Some(Value::test_string(r"C:\Users\viking\..\folder")),
             },
             Example {
-                description:
-                    "Use absolute paths, e.g. '/' will bring you to the top level directory",
+                description: "Use absolute paths, e.g. '/' will bring you to the top level directory",
                 example: r"'C:\Users\viking' | path join / folder",
                 result: Some(Value::test_string(r"C:/folder")),
             },
@@ -119,7 +118,7 @@ the output of 'path parse' and 'path split' subcommands."#
     }
 
     #[cfg(not(windows))]
-    fn examples(&self) -> Vec<Example> {
+    fn examples(&self) -> Vec<Example<'_>> {
         vec![
             Example {
                 description: "Append a filename to a path",
@@ -137,8 +136,7 @@ the output of 'path parse' and 'path split' subcommands."#
                 result: Some(Value::test_string(r"/home/viking/../folder")),
             },
             Example {
-                description:
-                    "Use absolute paths, e.g. '/' will bring you to the top level directory",
+                description: "Use absolute paths, e.g. '/' will bring you to the top level directory",
                 example: r"'/home/viking' | path join / folder",
                 result: Some(Value::test_string(r"/folder")),
             },
@@ -170,18 +168,16 @@ fn run(call: &Call, args: &Arguments, input: PipelineData) -> Result<PipelineDat
     let metadata = input.metadata();
 
     match input {
-        PipelineData::Value(val, md) => Ok(PipelineData::Value(handle_value(val, args, head), md)),
-        PipelineData::ListStream(stream, ..) => Ok(PipelineData::Value(
-            handle_value(stream.into_value(), args, head),
+        PipelineData::Value(val, md) => Ok(PipelineData::value(handle_value(val, args, head), md)),
+        PipelineData::ListStream(stream, ..) => Ok(PipelineData::value(
+            handle_value(stream.into_value()?, args, head),
             metadata,
         )),
-        PipelineData::Empty { .. } => Err(ShellError::PipelineEmpty { dst_span: head }),
-        _ => Err(ShellError::UnsupportedInput {
-            msg: "Input value cannot be joined".to_string(),
-            input: "value originates from here".into(),
-            msg_span: head,
-            input_span: input.span().unwrap_or(call.head),
-        }),
+        PipelineData::ByteStream(stream, ..) => Ok(PipelineData::value(
+            handle_value(stream.into_value()?, args, head),
+            metadata,
+        )),
+        PipelineData::Empty => Err(ShellError::PipelineEmpty { dst_span: head }),
     }
 }
 
@@ -221,11 +217,18 @@ fn join_list(parts: &[Value], head: Span, span: Span, args: &Arguments) -> Value
 
                     Value::list(vals, span)
                 }
-                Err(_) => Value::error(
-                    ShellError::PipelineMismatch {
+                Err(ShellError::CantConvert { from_type, .. }) => Value::error(
+                    ShellError::OnlySupportsThisInputType {
                         exp_input_type: "string or record".into(),
+                        wrong_type: from_type,
                         dst_span: head,
                         src_span: span,
+                    },
+                    span,
+                ),
+                Err(_) => Value::error(
+                    ShellError::NushellFailed {
+                        msg: "failed to join path".into(),
                     },
                     span,
                 ),
@@ -245,9 +248,14 @@ fn merge_record(record: &Record, head: Span, span: Span) -> Result<PathBuf, Shel
     for key in record.columns() {
         if !super::ALLOWED_COLUMNS.contains(&key.as_str()) {
             let allowed_cols = super::ALLOWED_COLUMNS.join(", ");
-            return Err(ShellError::UnsupportedInput { msg: format!(
+            return Err(ShellError::UnsupportedInput {
+                msg: format!(
                     "Column '{key}' is not valid for a structured path. Allowed columns on this platform are: {allowed_cols}"
-                ), input: "value originates from here".into(), msg_span: head, input_span: span });
+                ),
+                input: "value originates from here".into(),
+                msg_span: head,
+                input_span: span,
+            });
         }
     }
 
@@ -299,6 +307,6 @@ mod tests {
     fn test_examples() {
         use crate::test_examples;
 
-        test_examples(SubCommand {})
+        test_examples(PathJoin {})
     }
 }

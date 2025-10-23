@@ -1,20 +1,26 @@
-use std::{fs::File, path::Path};
+use std::{fs::File, path::PathBuf};
 
+use log::debug;
 use nu_plugin::EvaluatedCall;
-use nu_protocol::{ShellError, Span, Spanned};
-use polars::prelude::{CsvWriter, SerWriter};
+use nu_protocol::{ShellError, Spanned};
+use polars::prelude::{CsvWriter, SerWriter, SinkOptions};
 use polars_io::csv::write::{CsvWriterOptions, SerializeOptions};
 
-use crate::values::{NuDataFrame, NuLazyFrame};
+use crate::{
+    command::core::resource::Resource,
+    values::{NuDataFrame, NuLazyFrame},
+};
 
 use super::polars_file_save_error;
 
 pub(crate) fn command_lazy(
     call: &EvaluatedCall,
     lazy: &NuLazyFrame,
-    file_path: &Path,
-    file_span: Span,
+    resource: Resource,
 ) -> Result<(), ShellError> {
+    let file_span = resource.span;
+    let file_path = resource.as_string();
+    debug!("Writing csv file {file_path}");
     let delimiter: Option<Spanned<String>> = call.get_flag("csv-delimiter")?;
     let separator = delimiter
         .and_then(|d| d.item.chars().next().map(|c| c as u8))
@@ -32,16 +38,26 @@ pub(crate) fn command_lazy(
     };
 
     lazy.to_polars()
-        .sink_csv(file_path, options)
+        .sink_csv(
+            resource.clone().into(),
+            options,
+            resource.cloud_options,
+            SinkOptions::default(),
+        )
+        .and_then(|l| l.collect())
         .map_err(|e| polars_file_save_error(e, file_span))
+        .map(|_| {
+            debug!("Wrote parquet file {file_path}");
+        })
 }
 
 pub(crate) fn command_eager(
     call: &EvaluatedCall,
     df: &NuDataFrame,
-    file_path: &Path,
-    file_span: Span,
+    resource: Resource,
 ) -> Result<(), ShellError> {
+    let file_span = resource.span;
+    let file_path: PathBuf = resource.try_into()?;
     let delimiter: Option<Spanned<String>> = call.get_flag("csv-delimiter")?;
     let no_header: bool = call.has_flag("csv-no-header")?;
 

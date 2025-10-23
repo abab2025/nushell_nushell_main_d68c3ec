@@ -1,4 +1,4 @@
-use crate::database::{SQLiteDatabase, MEMORY_DB};
+use crate::database::{MEMORY_DB, SQLiteDatabase};
 use nu_engine::command_prelude::*;
 use nu_protocol::Signals;
 
@@ -31,7 +31,7 @@ impl Command for StorExport {
         vec!["sqlite", "save", "database", "saving", "file"]
     }
 
-    fn examples(&self) -> Vec<Example> {
+    fn examples(&self) -> Vec<Example<'_>> {
         vec![Example {
             description: "Export the in-memory sqlite database",
             example: "stor export --file-name nudb.sqlite",
@@ -54,7 +54,7 @@ impl Command for StorExport {
                 return Err(ShellError::MissingParameter {
                     param_name: "please supply a file name with the --file-name parameter".into(),
                     span,
-                })
+                });
             }
         };
 

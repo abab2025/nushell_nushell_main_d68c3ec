@@ -1,5 +1,5 @@
 use super::{DataSlice, Instruction, IrBlock, Literal, RedirectMode};
-use crate::{ast::Pattern, engine::EngineState, DeclId, VarId};
+use crate::{DeclId, VarId, ast::Pattern, engine::EngineState};
 use std::fmt::{self};
 
 pub struct FmtIrBlock<'a> {
@@ -7,7 +7,7 @@ pub struct FmtIrBlock<'a> {
     pub(super) ir_block: &'a IrBlock,
 }
 
-impl<'a> fmt::Display for FmtIrBlock<'a> {
+impl fmt::Display for FmtIrBlock<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let plural = |count| if count == 1 { "" } else { "s" };
         writeln!(
@@ -55,7 +55,7 @@ pub struct FmtInstruction<'a> {
     pub(super) data: &'a [u8],
 }
 
-impl<'a> fmt::Display for FmtInstruction<'a> {
+impl fmt::Display for FmtInstruction<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         const WIDTH: usize = 22;
 
@@ -92,8 +92,8 @@ impl<'a> fmt::Display for FmtInstruction<'a> {
             Instruction::Drain { src } => {
                 write!(f, "{:WIDTH$} {src}", "drain")
             }
-            Instruction::WriteToOutDests { src } => {
-                write!(f, "{:WIDTH$} {src}", "write-to-out-dests")
+            Instruction::DrainIfEnd { src } => {
+                write!(f, "{:WIDTH$} {src}", "drain-if-end")
             }
             Instruction::LoadVariable { dst, var_id } => {
                 let var = FmtVar::new(self.engine_state, *var_id);
@@ -276,11 +276,11 @@ impl<'a> FmtDecl<'a> {
 
 impl fmt::Display for FmtDecl<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "decl {} {:?}", self.0, self.1)
+        write!(f, "decl {} {:?}", self.0.get(), self.1)
     }
 }
 
-struct FmtVar<'a>(DeclId, Option<&'a str>);
+struct FmtVar<'a>(VarId, Option<&'a str>);
 
 impl<'a> FmtVar<'a> {
     fn new(engine_state: &'a EngineState, var_id: VarId) -> Self {
@@ -297,9 +297,9 @@ impl<'a> FmtVar<'a> {
 impl fmt::Display for FmtVar<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if let Some(name) = self.1 {
-            write!(f, "var {} {:?}", self.0, name)
+            write!(f, "var {} {:?}", self.0.get(), name)
         } else {
-            write!(f, "var {}", self.0)
+            write!(f, "var {}", self.0.get())
         }
     }
 }
@@ -312,6 +312,7 @@ impl fmt::Display for RedirectMode {
             RedirectMode::Value => write!(f, "value"),
             RedirectMode::Null => write!(f, "null"),
             RedirectMode::Inherit => write!(f, "inherit"),
+            RedirectMode::Print => write!(f, "print"),
             RedirectMode::File { file_num } => write!(f, "file({file_num})"),
             RedirectMode::Caller => write!(f, "caller"),
         }
@@ -320,7 +321,7 @@ impl fmt::Display for RedirectMode {
 
 struct FmtData<'a>(&'a [u8], DataSlice);
 
-impl<'a> fmt::Display for FmtData<'a> {
+impl fmt::Display for FmtData<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if let Ok(s) = std::str::from_utf8(&self.0[self.1]) {
             // Write as string
@@ -337,7 +338,7 @@ struct FmtLiteral<'a> {
     data: &'a [u8],
 }
 
-impl<'a> fmt::Display for FmtLiteral<'a> {
+impl fmt::Display for FmtLiteral<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.literal {
             Literal::Bool(b) => write!(f, "bool({b:?})"),
@@ -346,9 +347,9 @@ impl<'a> fmt::Display for FmtLiteral<'a> {
             Literal::Filesize(q) => write!(f, "filesize({q}b)"),
             Literal::Duration(q) => write!(f, "duration({q}ns)"),
             Literal::Binary(b) => write!(f, "binary({})", FmtData(self.data, *b)),
-            Literal::Block(id) => write!(f, "block({id})"),
-            Literal::Closure(id) => write!(f, "closure({id})"),
-            Literal::RowCondition(id) => write!(f, "row_condition({id})"),
+            Literal::Block(id) => write!(f, "block({})", id.get()),
+            Literal::Closure(id) => write!(f, "closure({})", id.get()),
+            Literal::RowCondition(id) => write!(f, "row_condition({})", id.get()),
             Literal::Range {
                 start,
                 step,
@@ -386,7 +387,7 @@ struct FmtPattern<'a> {
     pattern: &'a Pattern,
 }
 
-impl<'a> fmt::Display for FmtPattern<'a> {
+impl fmt::Display for FmtPattern<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.pattern {
             Pattern::Record(bindings) => {
@@ -418,14 +419,17 @@ impl<'a> fmt::Display for FmtPattern<'a> {
                 }
                 f.write_str("]")
             }
-            Pattern::Value(expr) => {
+            Pattern::Expression(expr) => {
                 let string =
                     String::from_utf8_lossy(self.engine_state.get_span_contents(expr.span));
                 f.write_str(&string)
             }
+            Pattern::Value(value) => {
+                f.write_str(&value.to_parsable_string(", ", &self.engine_state.config))
+            }
             Pattern::Variable(var_id) => {
                 let variable = FmtVar::new(self.engine_state, *var_id);
-                write!(f, "{}", variable)
+                write!(f, "{variable}")
             }
             Pattern::Or(patterns) => {
                 for (index, pattern) in patterns.iter().enumerate() {
@@ -445,7 +449,7 @@ impl<'a> fmt::Display for FmtPattern<'a> {
             }
             Pattern::Rest(var_id) => {
                 let variable = FmtVar::new(self.engine_state, *var_id);
-                write!(f, "..{}", variable)
+                write!(f, "..{variable}")
             }
             Pattern::IgnoreRest => f.write_str(".."),
             Pattern::IgnoreValue => f.write_str("_"),

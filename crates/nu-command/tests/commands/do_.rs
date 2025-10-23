@@ -9,25 +9,28 @@ fn capture_errors_works() {
     assert!(actual.err.contains("column_not_found"));
 }
 
+// TODO: need to add tests under display_error.exit_code = true
 #[test]
 fn capture_errors_works_for_external() {
     let actual = nu!("do -c {nu --testbin fail}");
-    assert!(actual.err.contains("exited with code"));
-    assert_eq!(actual.out, "");
+    assert!(!actual.status.success());
+    assert!(!actual.err.contains("exited with code"));
 }
 
+// TODO: need to add tests under display_error.exit_code = true
 #[test]
 fn capture_errors_works_for_external_with_pipeline() {
     let actual = nu!("do -c {nu --testbin fail} | echo `text`");
-    assert!(actual.err.contains("exited with code"));
-    assert_eq!(actual.out, "");
+    assert!(!actual.status.success());
+    assert!(!actual.err.contains("exited with code"));
 }
 
+// TODO: need to add tests under display_error.exit_code = true
 #[test]
 fn capture_errors_works_for_external_with_semicolon() {
     let actual = nu!(r#"do -c {nu --testbin fail}; echo `text`"#);
-    assert!(actual.err.contains("exited with code"));
-    assert_eq!(actual.out, "");
+    assert!(!actual.status.success());
+    assert!(!actual.err.contains("exited with code"));
 }
 
 #[test]
@@ -38,24 +41,8 @@ fn do_with_semicolon_break_on_failed_external() {
 }
 
 #[test]
-fn ignore_shell_errors_works_for_external_with_semicolon() {
-    let actual = nu!(r#"do -s { open asdfasdf.txt }; "text""#);
-
-    assert_eq!(actual.err, "");
-    assert_eq!(actual.out, "text");
-}
-
-#[test]
-fn ignore_program_errors_works_for_external_with_semicolon() {
-    let actual = nu!(r#"do -p { nu -n -c 'exit 1' }; "text""#);
-
-    assert_eq!(actual.err, "");
-    assert_eq!(actual.out, "text");
-}
-
-#[test]
 fn ignore_error_should_work_for_external_command() {
-    let actual = nu!(r#"do -i { nu --testbin fail asdf }; echo post"#);
+    let actual = nu!(r#"do -i { nu --testbin fail 1 }; echo post"#);
 
     assert_eq!(actual.err, "");
     assert_eq!(actual.out, "post");
@@ -75,8 +62,15 @@ fn run_closure_with_it_using() {
 }
 
 #[test]
-fn waits_for_external() {
-    let actual = nu!(r#"do -p { nu -c 'sleep 1sec; print before; exit 1'}; print after"#);
-    assert!(actual.err.is_empty());
-    assert_eq!(actual.out, "beforeafter");
+fn required_argument_type_checked() {
+    let actual = nu!(r#"do {|x: string| $x} 4"#);
+    assert!(actual.out.is_empty());
+    assert!(actual.err.contains("nu::shell::cant_convert"));
+}
+
+#[test]
+fn optional_argument_type_checked() {
+    let actual = nu!(r#"do {|x?: string| $x} 4"#);
+    assert_eq!(actual.out, "");
+    assert!(actual.err.contains("nu::shell::cant_convert"));
 }

@@ -1,12 +1,14 @@
-use crate::dataframe::values::{Column, NuDataFrame, NuExpression, NuLazyFrame};
-use crate::values::{CustomValueSupport, PolarsPluginObject};
+use std::sync::Arc;
+
 use crate::PolarsPlugin;
+use crate::dataframe::values::{Column, NuDataFrame, NuExpression, NuLazyFrame};
+use crate::values::{CustomValueSupport, PolarsPluginObject, PolarsPluginType};
 
 use nu_plugin::{EngineInterface, EvaluatedCall, PluginCommand};
 use nu_protocol::{
-    Category, Example, LabeledError, PipelineData, ShellError, Signature, Span, SyntaxShape, Type,
-    Value,
+    Category, Example, LabeledError, PipelineData, ShellError, Signature, Span, SyntaxShape, Value,
 };
+use polars::prelude::{PlSmallStr, Selector};
 
 #[derive(Clone)]
 pub struct LazyExplode;
@@ -31,73 +33,86 @@ impl PluginCommand for LazyExplode {
             )
             .input_output_types(vec![
                 (
-                    Type::Custom("expression".into()),
-                    Type::Custom("expression".into()),
+                    PolarsPluginType::NuExpression.into(),
+                    PolarsPluginType::NuExpression.into(),
                 ),
                 (
-                    Type::Custom("dataframe".into()),
-                    Type::Custom("dataframe".into()),
+                    PolarsPluginType::NuDataFrame.into(),
+                    PolarsPluginType::NuDataFrame.into(),
+                ),
+                (
+                    PolarsPluginType::NuLazyFrame.into(),
+                    PolarsPluginType::NuLazyFrame.into(),
                 ),
             ])
             .category(Category::Custom("lazyframe".into()))
     }
 
-    fn examples(&self) -> Vec<Example> {
+    fn examples(&self) -> Vec<Example<'_>> {
         vec![
             Example {
                 description: "Explode the specified dataframe",
-                example: "[[id name hobbies]; [1 Mercy [Cycling Knitting]] [2 Bob [Skiing Football]]] 
+                example:
+                    "[[id name hobbies]; [1 Mercy [Cycling Knitting]] [2 Bob [Skiing Football]]] 
                     | polars into-df 
                     | polars explode hobbies 
                     | polars collect
                     | polars sort-by [id, name]",
                 result: Some(
-                    NuDataFrame::try_from_columns(vec![
-                        Column::new(
-                            "id".to_string(),
-                            vec![
-                                Value::test_int(1),
-                                Value::test_int(1),
-                                Value::test_int(2),
-                                Value::test_int(2),
-                            ]),
-                        Column::new(
-                            "name".to_string(),
-                            vec![
-                                Value::test_string("Mercy"),
-                                Value::test_string("Mercy"),
-                                Value::test_string("Bob"),
-                                Value::test_string("Bob"),
-                            ]),
-                        Column::new(
-                            "hobbies".to_string(),
-                            vec![
-                                Value::test_string("Cycling"),
-                                Value::test_string("Knitting"),
-                                Value::test_string("Skiing"),
-                                Value::test_string("Football"),
-                            ]),
-                    ], None)
+                    NuDataFrame::try_from_columns(
+                        vec![
+                            Column::new(
+                                "id".to_string(),
+                                vec![
+                                    Value::test_int(1),
+                                    Value::test_int(1),
+                                    Value::test_int(2),
+                                    Value::test_int(2),
+                                ],
+                            ),
+                            Column::new(
+                                "name".to_string(),
+                                vec![
+                                    Value::test_string("Mercy"),
+                                    Value::test_string("Mercy"),
+                                    Value::test_string("Bob"),
+                                    Value::test_string("Bob"),
+                                ],
+                            ),
+                            Column::new(
+                                "hobbies".to_string(),
+                                vec![
+                                    Value::test_string("Cycling"),
+                                    Value::test_string("Knitting"),
+                                    Value::test_string("Skiing"),
+                                    Value::test_string("Football"),
+                                ],
+                            ),
+                        ],
+                        None,
+                    )
                     .expect("simple df for test should not fail")
                     .into_value(Span::test_data()),
-                )
+                ),
             },
             Example {
                 description: "Select a column and explode the values",
                 example: "[[id name hobbies]; [1 Mercy [Cycling Knitting]] [2 Bob [Skiing Football]]] | polars into-df | polars select (polars col hobbies | polars explode)",
                 result: Some(
-                    NuDataFrame::try_from_columns(vec![
-                        Column::new(
+                    NuDataFrame::try_from_columns(
+                        vec![Column::new(
                             "hobbies".to_string(),
                             vec![
                                 Value::test_string("Cycling"),
                                 Value::test_string("Knitting"),
                                 Value::test_string("Skiing"),
                                 Value::test_string("Football"),
-                            ]),
-                    ], None)
-                   .expect("simple df for test should not fail")
-                   .into_value(Span::test_data()),
+                            ],
+                        )],
+                        None,
+                    )
+                    .expect("simple df for test should not fail")
+                    .into_value(Span::test_data()),
                 ),
             },
         ]
@@ -110,7 +125,10 @@ impl PluginCommand for LazyExplode {
         call: &EvaluatedCall,
         input: PipelineData,
     ) -> Result<PipelineData, LabeledError> {
-        explode(plugin, engine, call, input).map_err(LabeledError::from)
+        let metadata = input.metadata();
+        explode(plugin, engine, call, input)
+            .map_err(LabeledError::from)
+            .map(|pd| pd.set_metadata(metadata))
     }
 }
 
@@ -146,12 +164,19 @@ pub(crate) fn explode_lazy(
     let columns = call
         .positional
         .iter()
-        .map(|e| e.as_str().map(|s| s.to_string()))
-        .collect::<Result<Vec<String>, ShellError>>()?;
+        .map(|param| param.as_str().map(|s| s.to_string()))
+        .map(|s_result| s_result.map(|ref s| PlSmallStr::from_str(s)))
+        .collect::<Result<Vec<PlSmallStr>, ShellError>>()?;
 
-    let exploded = lazy
-        .to_polars()
-        .explode(columns.iter().map(AsRef::as_ref).collect::<Vec<&str>>());
+    // todo - refactor to add selector support
+    let columns = Arc::from(columns);
+
+    let selector = Selector::ByName {
+        names: columns,
+        strict: true,
+    };
+
+    let exploded = lazy.to_polars().explode(selector);
     let lazy = NuLazyFrame::from(exploded);
 
     lazy.to_pipeline_data(plugin, engine, call.head)

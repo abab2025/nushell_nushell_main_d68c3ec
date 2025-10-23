@@ -1,9 +1,9 @@
 //! Interface used by the plugin to communicate with the engine.
 
 use nu_plugin_core::{
-    util::{Waitable, WaitableMut},
     Interface, InterfaceManager, PipelineDataWriter, PluginRead, PluginWrite, StreamManager,
     StreamManagerHandle,
+    util::{Waitable, WaitableMut},
 };
 use nu_plugin_protocol::{
     CallInfo, CustomValueOp, EngineCall, EngineCallId, EngineCallResponse, EvaluatedCall, Ordering,
@@ -11,14 +11,14 @@ use nu_plugin_protocol::{
     PluginOutput, ProtocolInfo,
 };
 use nu_protocol::{
-    engine::{Closure, Sequence},
     Config, DeclId, Handler, HandlerGuard, Handlers, LabeledError, PipelineData, PluginMetadata,
     PluginSignature, ShellError, SignalAction, Signals, Span, Spanned, Value,
+    engine::{Closure, Sequence},
 };
 use nu_utils::SharedCow;
 use std::{
-    collections::{btree_map, BTreeMap, HashMap},
-    sync::{atomic::AtomicBool, mpsc, Arc},
+    collections::{BTreeMap, HashMap, btree_map},
+    sync::{Arc, atomic::AtomicBool, mpsc},
 };
 
 /// Plugin calls that are received by the [`EngineInterfaceManager`] for handling.
@@ -242,7 +242,7 @@ impl InterfaceManager for EngineInterfaceManager {
     }
 
     fn consume(&mut self, input: Self::Input) -> Result<(), ShellError> {
-        log::trace!("from engine: {:?}", input);
+        log::trace!("from engine: {input:?}");
         match input {
             PluginInput::Hello(info) => {
                 let info = Arc::new(info);
@@ -367,7 +367,7 @@ impl InterfaceManager for EngineInterfaceManager {
                         .map(|()| value)
                         .unwrap_or_else(|err| Value::error(err, span))
                 });
-                Ok(PipelineData::ListStream(stream, meta))
+                Ok(PipelineData::list_stream(stream, meta))
             }
             PipelineData::Empty | PipelineData::ByteStream(..) => Ok(data),
         }
@@ -409,6 +409,19 @@ impl EngineInterface {
                 outside of one"
                 .into(),
         })
+    }
+
+    /// Write an OK call response or an error.
+    pub(crate) fn write_ok(
+        &self,
+        result: Result<(), impl Into<LabeledError>>,
+    ) -> Result<(), ShellError> {
+        let response = match result {
+            Ok(()) => PluginCallResponse::Ok,
+            Err(err) => PluginCallResponse::Error(err.into()),
+        };
+        self.write(PluginOutput::CallResponse(self.context()?, response))?;
+        self.flush()
     }
 
     /// Write a call response of either [`PipelineData`] or an error. Returns the stream writer
@@ -557,8 +570,8 @@ impl EngineInterface {
         }
     }
 
-    /// Do an engine call returning an `Option<Value>` as either `PipelineData::Empty` or
-    /// `PipelineData::Value`
+    /// Do an engine call returning an `Option<Value>` as either `PipelineData::empty()` or
+    /// `PipelineData::value`
     fn engine_call_option_value(
         &self,
         engine_call: EngineCall<PipelineData>,
@@ -786,7 +799,7 @@ impl EngineInterface {
     /// # use nu_plugin::{EngineInterface, EvaluatedCall};
     /// # fn example(engine: &EngineInterface, call: &EvaluatedCall) -> Result<(), ShellError> {
     /// let closure = call.req(0)?;
-    /// let input = PipelineData::Value(Value::int(4, call.head), None);
+    /// let input = PipelineData::value(Value::int(4, call.head), None);
     /// let output = engine.eval_closure_with_stream(
     ///     &closure,
     ///     vec![],
@@ -885,7 +898,7 @@ impl EngineInterface {
         positional: Vec<Value>,
         input: Option<Value>,
     ) -> Result<Value, ShellError> {
-        let input = input.map_or_else(|| PipelineData::Empty, |v| PipelineData::Value(v, None));
+        let input = input.map_or_else(PipelineData::empty, |v| PipelineData::value(v, None));
         let output = self.eval_closure_with_stream(closure, positional, input, true, false)?;
         // Unwrap an error value
         match output.into_value(closure.span)? {
@@ -924,7 +937,7 @@ impl EngineInterface {
     ///     let commands = engine.call_decl(
     ///         decl_id,
     ///         EvaluatedCall::new(call.head),
-    ///         PipelineData::Empty,
+    ///         PipelineData::empty(),
     ///         true,
     ///         false,
     ///     )?;
@@ -991,7 +1004,7 @@ impl Interface for EngineInterface {
     type DataContext = ();
 
     fn write(&self, output: PluginOutput) -> Result<(), ShellError> {
-        log::trace!("to engine: {:?}", output);
+        log::trace!("to engine: {output:?}");
         self.state.writer.write(&output)
     }
 
@@ -1025,7 +1038,7 @@ impl Interface for EngineInterface {
                         .map(|_| value)
                         .unwrap_or_else(|err| Value::error(err, span))
                 });
-                Ok(PipelineData::ListStream(stream, meta))
+                Ok(PipelineData::list_stream(stream, meta))
             }
             PipelineData::Empty | PipelineData::ByteStream(..) => Ok(data),
         }
@@ -1044,10 +1057,14 @@ impl ForegroundGuard {
             // On Unix, we need to put ourselves back in our own process group
             #[cfg(unix)]
             {
-                use nix::unistd::{setpgid, Pid};
+                use nix::unistd::{Pid, setpgid};
                 // This should always succeed, frankly, but handle the error just in case
-                setpgid(Pid::from_raw(0), Pid::from_raw(0)).map_err(|err| ShellError::IOError {
-                    msg: err.to_string(),
+                setpgid(Pid::from_raw(0), Pid::from_raw(0)).map_err(|err| {
+                    nu_protocol::shell_error::io::IoError::new_internal(
+                        std::io::Error::from(err),
+                        "Could not set pgid",
+                        nu_protocol::location!(),
+                    )
                 })?;
             }
             interface.leave_foreground()?;
@@ -1071,7 +1088,7 @@ impl Drop for ForegroundGuard {
 
 #[cfg(unix)]
 fn set_pgrp_from_enter_foreground(pgrp: i64) -> Result<(), ShellError> {
-    use nix::unistd::{setpgid, Pid};
+    use nix::unistd::{Pid, setpgid};
     if let Ok(pgrp) = pgrp.try_into() {
         setpgid(Pid::from_raw(0), Pid::from_raw(pgrp)).map_err(|err| ShellError::GenericError {
             error: "Failed to set process group for foreground".into(),
@@ -1091,8 +1108,7 @@ fn set_pgrp_from_enter_foreground(pgrp: i64) -> Result<(), ShellError> {
 fn set_pgrp_from_enter_foreground(_pgrp: i64) -> Result<(), ShellError> {
     Err(ShellError::NushellFailed {
         msg: concat!(
-            "EnterForeground asked plugin to join process group, but not supported on ",
-            cfg!(target_os)
+            "EnterForeground asked plugin to join process group, but this is not supported on non UNIX platforms.",
         )
         .into(),
     })

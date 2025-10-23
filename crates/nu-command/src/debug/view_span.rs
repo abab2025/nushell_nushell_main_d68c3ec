@@ -1,4 +1,5 @@
 use nu_engine::command_prelude::*;
+use nu_protocol::PipelineMetadata;
 
 #[derive(Clone)]
 pub struct ViewSpan;
@@ -34,7 +35,7 @@ impl Command for ViewSpan {
         let start_span: Spanned<usize> = call.req(engine_state, stack, 0)?;
         let end_span: Spanned<usize> = call.req(engine_state, stack, 1)?;
 
-        if start_span.item < end_span.item {
+        let source = if start_span.item < end_span.item {
             let bin_contents =
                 engine_state.get_span_contents(Span::new(start_span.item, end_span.item));
             Ok(
@@ -49,10 +50,17 @@ impl Command for ViewSpan {
                 help: None,
                 inner: vec![],
             })
-        }
+        };
+
+        source.map(|x| {
+            x.set_metadata(Some(PipelineMetadata {
+                content_type: Some("application/x-nuscript".into()),
+                ..Default::default()
+            }))
+        })
     }
 
-    fn examples(&self) -> Vec<Example> {
+    fn examples(&self) -> Vec<Example<'_>> {
         vec![Example {
             description: "View the source of a span. 1 and 2 are just example values. Use the return of debug --raw to get the actual values",
             example: r#"some | pipeline | or | variable | debug --raw; view span 1 2"#,

@@ -3,7 +3,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crossterm::event::{poll, read, Event, KeyEvent, KeyEventKind};
+use crossterm::event::{Event, KeyEvent, KeyEventKind, poll, read};
 
 pub struct UIEvents {
     tick_rate: Duration,
@@ -41,10 +41,10 @@ impl UIEvents {
             if !poll(timeout)? {
                 return Ok(None);
             }
-            if let Event::Key(event) = read()? {
-                if event.kind == KeyEventKind::Press {
-                    return Ok(Some(event));
-                }
+            if let Event::Key(event) = read()?
+                && event.kind == KeyEventKind::Press
+            {
+                return Ok(Some(event));
             }
         }
     }
@@ -56,10 +56,10 @@ impl UIEvents {
             if !poll(Duration::ZERO)? {
                 return Ok(None);
             }
-            if let Event::Key(event) = read()? {
-                if event.kind == KeyEventKind::Press {
-                    return Ok(Some(event));
-                }
+            if let Event::Key(event) = read()?
+                && event.kind == KeyEventKind::Press
+            {
+                return Ok(Some(event));
             }
         }
     }

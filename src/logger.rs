@@ -1,8 +1,8 @@
 use log::{Level, LevelFilter, SetLoggerError};
 use nu_protocol::ShellError;
 use simplelog::{
-    format_description, Color, ColorChoice, Config, ConfigBuilder, LevelPadding, TermLogger,
-    TerminalMode, WriteLogger,
+    Color, ColorChoice, Config, ConfigBuilder, LevelPadding, TermLogger, TerminalMode, WriteLogger,
+    format_description,
 };
 
 use std::{fs::File, path::Path, str::FromStr};
@@ -115,10 +115,7 @@ pub fn configure(
     let log_target = LogTarget::from(target);
 
     // Only TermLogger supports color output
-    if matches!(
-        log_target,
-        LogTarget::Stdout | LogTarget::Stderr | LogTarget::Mixed
-    ) {
+    if let LogTarget::Stdout | LogTarget::Stderr | LogTarget::Mixed = log_target {
         Level::iter().for_each(|level| set_colored_level(builder, level));
     }
 

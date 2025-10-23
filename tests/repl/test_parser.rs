@@ -1,4 +1,4 @@
-use crate::repl::tests::{fail_test, run_test, run_test_contains, run_test_with_env, TestResult};
+use crate::repl::tests::{TestResult, fail_test, run_test, run_test_contains, run_test_with_env};
 use nu_test_support::{nu, nu_repl_code};
 use std::collections::HashMap;
 
@@ -95,6 +95,16 @@ fn range_iteration2() -> TestResult {
 }
 
 #[test]
+fn range_ends_with_duration_suffix_variable_name() -> TestResult {
+    run_test("let runs = 10; 1..$runs | math sum", "55")
+}
+
+#[test]
+fn range_ends_with_filesize_suffix_variable_name() -> TestResult {
+    run_test("let sizekb = 10; 1..$sizekb | math sum", "55")
+}
+
+#[test]
 fn simple_value_iteration() -> TestResult {
     run_test("4 | each { |it| $it + 10 }", "14")
 }
@@ -170,13 +180,55 @@ fn comment_skipping_in_pipeline_3() -> TestResult {
 }
 
 #[test]
+fn still_string_if_hashtag_is_middle_of_string() -> TestResult {
+    run_test(r#"echo test#testing"#, "test#testing")
+}
+
+#[test]
+fn non_comment_hashtag_in_comment_does_not_stop_comment() -> TestResult {
+    run_test(r#"# command_bar_text: { fg: '#C4C9C6' },"#, "")
+}
+
+#[test]
+fn non_comment_hashtag_in_comment_does_not_stop_comment_in_block() -> TestResult {
+    run_test(
+        r#"{
+        explore: {
+            # command_bar_text: { fg: '#C4C9C6' },
+        }
+    } | get explore | is-empty"#,
+        "true",
+    )
+}
+
+#[test]
+fn still_string_if_hashtag_is_middle_of_string_inside_each() -> TestResult {
+    run_test(
+        r#"1..1 | each {echo test#testing } | get 0"#,
+        "test#testing",
+    )
+}
+
+#[test]
+fn still_string_if_hashtag_is_middle_of_string_inside_each_also_with_dot() -> TestResult {
+    run_test(r#"1..1 | each {echo '.#testing' } | get 0"#, ".#testing")
+}
+
+#[test]
 fn bad_var_name() -> TestResult {
     fail_test(r#"let $"foo bar" = 4"#, "can't contain")
 }
 
 #[test]
 fn bad_var_name2() -> TestResult {
-    fail_test(r#"let $foo-bar = 4"#, "valid variable")
+    fail_test(r#"let $foo-bar = 4"#, "valid variable")?;
+    fail_test(r#"foo-bar=4 true"#, "Command `foo-bar=4` not found")
+}
+
+#[test]
+fn bad_var_name3() -> TestResult {
+    fail_test(r#"let $=foo = 4"#, "valid variable")?;
+    fail_test(r#"=foo=4 true"#, "Command `=foo=4` not found")
 }
 
 #[test]
@@ -189,7 +241,31 @@ fn assignment_with_no_var() -> TestResult {
         "mut = 'foo' | $in; $x | describe",
     ];
 
-    let expected = "valid variable";
+    let expecteds = [
+        "missing var_name",
+        "missing var_name",
+        "missing const_name",
+        "missing var_name",
+        "missing var_name",
+    ];
+
+    for (case, expected) in std::iter::zip(cases, expecteds) {
+        fail_test(case, expected)?;
+    }
+
+    Ok(())
+}
+
+#[test]
+fn too_few_arguments() -> TestResult {
+    // Test for https://github.com/nushell/nushell/issues/9072
+    let cases = [
+        "def a [b: bool, c: bool, d: float, e: float, f: float] {}; a true true 1 1",
+        "def a [b: bool, c: bool, d: float, e: float, f: float, g: float] {}; a true true 1 1",
+        "def a [b: bool, c: bool, d: float, e: float, f: float, g: float, h: float] {}; a true true 1 1",
+    ];
+
+    let expected = "missing f";
 
     for case in cases {
         fail_test(case, expected)?;
@@ -241,6 +317,39 @@ fn string_interp_with_equals() -> TestResult {
         r#"let query_prefix = $"https://api.github.com/search/issues?q=repo:nushell/"; $query_prefix"#,
         "https://api.github.com/search/issues?q=repo:nushell/",
     )
+}
+
+#[test]
+fn raw_string_with_equals() -> TestResult {
+    run_test(
+        r#"let query_prefix = r#'https://api.github.com/search/issues?q=repo:nushell/'#; $query_prefix"#,
+        "https://api.github.com/search/issues?q=repo:nushell/",
+    )
+}
+
+#[test]
+fn raw_string_with_hashtag() -> TestResult {
+    run_test(r#"r##' one # two '##"#, "one # two")
+}
+
+#[test]
+fn list_quotes_with_equals() -> TestResult {
+    run_test(
+        r#"["https://api.github.com/search/issues?q=repo:nushell/"] | get 0"#,
+        "https://api.github.com/search/issues?q=repo:nushell/",
+    )
+}
+
+#[test]
+fn record_quotes_with_equals() -> TestResult {
+    run_test(r#"{"a=":b} | get a="#, "b")?;
+    run_test(r#"{"=a":b} | get =a"#, "b")?;
+
+    run_test(r#"{a:"=b"} | get a"#, "=b")?;
+    run_test(r#"{a:"b="} | get a"#, "b=")?;
+
+    run_test(r#"{a:b,"=c":d} | get =c"#, "d")?;
+    run_test(r#"{a:b,"c=":d} | get c="#, "d")
 }
 
 #[test]
@@ -458,10 +567,26 @@ fn starts_with_operator_succeeds() -> TestResult {
 }
 
 #[test]
+fn not_starts_with_operator_succeeds() -> TestResult {
+    run_test(
+        r#"[Moe Larry Curly] | where $it not-starts-with L | str join"#,
+        "MoeCurly",
+    )
+}
+
+#[test]
 fn ends_with_operator_succeeds() -> TestResult {
     run_test(
         r#"[Moe Larry Curly] | where $it ends-with ly | str join"#,
         "Curly",
+    )
+}
+
+#[test]
+fn not_ends_with_operator_succeeds() -> TestResult {
+    run_test(
+        r#"[Moe Larry Curly] | where $it not-ends-with y | str join"#,
+        "Moe",
     )
 }
 
@@ -507,6 +632,11 @@ fn single_value_row_condition() -> TestResult {
         r#"[[a, b]; [true, false], [true, true]] | where a | length"#,
         "2",
     )
+}
+
+#[test]
+fn row_condition_non_boolean() -> TestResult {
+    fail_test(r#"[1 2 3] | where 1"#, "expected bool")
 }
 
 #[test]
@@ -564,7 +694,7 @@ fn comment_in_multiple_pipelines() -> TestResult {
 
 #[test]
 fn date_literal() -> TestResult {
-    run_test(r#"2022-09-10 | date to-record | get day"#, "10")
+    run_test(r#"2022-09-10 | into record | get day"#, "10")
 }
 
 #[test]
@@ -614,40 +744,45 @@ fn unbalanced_parens2() -> TestResult {
     fail_test(r#"("("))"#, "unbalanced ( and )")
 }
 
-#[test]
-fn plugin_use_with_string_literal() -> TestResult {
-    fail_test(
-        r#"plugin use 'nu-plugin-math'"#,
-        "Plugin registry file not set",
-    )
-}
+#[cfg(feature = "plugin")]
+mod plugin_tests {
+    use super::*;
 
-#[test]
-fn plugin_use_with_string_constant() -> TestResult {
-    let input = "\
-const file = 'nu-plugin-math'
-plugin use $file
-";
-    // should not fail with `not a constant`
-    fail_test(input, "Plugin registry file not set")
-}
+    #[test]
+    fn plugin_use_with_string_literal() -> TestResult {
+        fail_test(
+            r#"plugin use 'nu-plugin-math'"#,
+            "Plugin registry file not set",
+        )
+    }
 
-#[test]
-fn plugin_use_with_string_variable() -> TestResult {
-    let input = "\
-let file = 'nu-plugin-math'
-plugin use $file
-";
-    fail_test(input, "Value is not a parse-time constant")
-}
+    #[test]
+    fn plugin_use_with_string_constant() -> TestResult {
+        let input = "\
+            const file = 'nu-plugin-math'
+            plugin use $file
+            ";
+        // should not fail with `not a constant`
+        fail_test(input, "Plugin registry file not set")
+    }
 
-#[test]
-fn plugin_use_with_non_string_constant() -> TestResult {
-    let input = "\
-const file = 6
-plugin use $file
-";
-    fail_test(input, "expected string, found int")
+    #[test]
+    fn plugin_use_with_string_variable() -> TestResult {
+        let input = "\
+            let file = 'nu-plugin-math'
+            plugin use $file
+            ";
+        fail_test(input, "Value is not a parse-time constant")
+    }
+
+    #[test]
+    fn plugin_use_with_non_string_constant() -> TestResult {
+        let input = "\
+            const file = 6
+            plugin use $file
+            ";
+        fail_test(input, "expected string, found int")
+    }
 }
 
 #[test]
@@ -682,12 +817,12 @@ fn duration_with_faulty_number() -> TestResult {
 
 #[test]
 fn filesize_with_underscores_1() -> TestResult {
-    run_test("420_mb", "400.5 MiB")
+    run_test("420_MB", "420.0 MB")
 }
 
 #[test]
 fn filesize_with_underscores_2() -> TestResult {
-    run_test("1_000_000B", "976.6 KiB")
+    run_test("1_000_000B", "1.0 MB")
 }
 
 #[test]
@@ -703,6 +838,76 @@ fn filesize_is_not_hex() -> TestResult {
 #[test]
 fn let_variable_type_mismatch() -> TestResult {
     fail_test(r#"let x: int = "foo""#, "expected int, found string")
+}
+
+#[test]
+fn let_variable_table_runtime_cast() -> TestResult {
+    let outcome = nu!(
+        experimental: vec!["enforce-runtime-annotations".to_string()],
+        r#"let x: table = ([[a]; [1]] | to nuon | from nuon); $x | describe"#,
+    );
+
+    // Type::Any should be accepted by compatible types (record can convert to table)
+    assert!(outcome.out.contains("table<a: int>"));
+    Ok(())
+}
+
+#[test]
+fn let_variable_table_runtime_mismatch() -> TestResult {
+    let outcome = nu!(
+        experimental: vec!["enforce-runtime-annotations".to_string()],
+        r#"mut x: table<b: int> = ([[b]; [1]]  | to nuon | from nuon); $x = [[a]; [1]]"#,
+    );
+
+    // This conversion should fail due to a key mismatch
+    assert!(
+        outcome
+            .err
+            .contains("does not operate between 'table<b: int>' and 'table<a: int>'")
+    );
+    Ok(())
+}
+
+#[test]
+fn mut_variable_table_runtime_mismatch() -> TestResult {
+    let outcome = nu!(
+        experimental: vec!["enforce-runtime-annotations".to_string()],
+        r#"mut x: table<b: int> = ([[b]; [1]]  | to nuon | from nuon); $x = [[a]; [1]]"#,
+    );
+
+    assert!(
+        outcome
+            .err
+            .contains("does not operate between 'table<b: int>' and 'table<a: int>'")
+    );
+    Ok(())
+}
+
+#[test]
+fn let_variable_record_runtime_cast() -> TestResult {
+    let outcome = nu!(
+        experimental: vec!["enforce-runtime-annotations".to_string()],
+        r#"let x: record<a: int> = ({a: 1} | to nuon | from nuon); $x | describe"#,
+    );
+    // Records from Type::Any sources should be convertible to tables when field types match
+    assert!(outcome.out.contains("record<a: int>"));
+    Ok(())
+}
+
+#[test]
+fn let_variable_record_runtime_mismatch() -> TestResult {
+    let outcome = nu!(
+        experimental: vec!["enforce-runtime-annotations".to_string()],
+        r#"let x: record<b: int> = ({a: 1} | to nuon | from nuon); $x | describe"#,
+    );
+
+    // This conversion should fail due to a key mismatch
+    assert!(
+        outcome
+            .err
+            .contains("can't convert record<a: int> to record<b: int>")
+    );
+    Ok(())
 }
 
 #[test]
@@ -912,4 +1117,61 @@ fn not_panic_with_recursive_call() {
         "nu recursive_func_with_alias.nu"
     );
     assert!(result.status.success());
+}
+
+// https://github.com/nushell/nushell/issues/16040
+#[test]
+fn external_argument_with_subexpressions() -> TestResult {
+    run_test(r#"^echo foo( ('bar') | $in ++ 'baz' )"#, "foobarbaz")?;
+    run_test(r#"^echo foo( 'bar' )('baz')"#, "foobarbaz")?;
+    run_test(r#"^echo ")('foo')(""#, ")('foo')(")?;
+    fail_test(r#"^echo foo( 'bar'"#, "Unexpected end of code")
+}
+
+// https://github.com/nushell/nushell/issues/16332
+#[test]
+fn quote_escape_but_not_env_shorthand() -> TestResult {
+    run_test(r#""\"=foo""#, "\"=foo")
+}
+
+// https://github.com/nushell/nushell/issues/16586
+#[test]
+fn redefine_def_should_not_panic() -> TestResult {
+    fail_test(r#"def def (=a|s)>"#, "Unclosed delimiter")
+}
+
+#[test]
+fn table_literal_column_var() -> TestResult {
+    run_test(
+        r#"
+            let column_name = 'column0'
+            let tbl = [[ $column_name column1 ]; [ foo bar ] [ baz car ] [ far fit ]]
+            $tbl.column0.0
+        "#,
+        "foo",
+    )
+}
+
+#[test]
+fn table_literal_column_var_parse_err() -> TestResult {
+    fail_test(
+        r#"
+            let column_name = {a: 123}
+            let tbl = [[ $column_name column1 ]; [ foo bar ] [ baz car ] [ far fit ]]
+            $tbl.column0.0
+        "#,
+        "must be a string",
+    )
+}
+
+#[test]
+fn table_literal_column_var_shell_err() -> TestResult {
+    fail_test(
+        r#"
+            let column_name = echo {a: 123}
+            let tbl = [[ $column_name column1 ]; [ foo bar ] [ baz car ] [ far fit ]]
+            $tbl.column0.0
+        "#,
+        "can't convert",
+    )
 }

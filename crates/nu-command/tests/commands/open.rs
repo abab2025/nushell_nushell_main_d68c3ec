@@ -1,8 +1,10 @@
+use std::path::PathBuf;
+
 use nu_test_support::fs::Stub::EmptyFile;
 use nu_test_support::fs::Stub::FileWithContent;
 use nu_test_support::fs::Stub::FileWithContentToBeTrimmed;
+use nu_test_support::nu;
 use nu_test_support::playground::Playground;
-use nu_test_support::{nu, pipeline};
 use rstest::rstest;
 
 #[test]
@@ -23,13 +25,10 @@ fn parses_file_with_uppercase_extension() {
             }"#,
         )]);
 
-        let actual = nu!(
-            cwd: dirs.test(), pipeline(
-            r#"
-                open nu.zion.JSON
-                | get glossary.GlossDiv.GlossList.GlossEntry.ID
-            "#
-        ));
+        let actual = nu!(cwd: dirs.test(), r#"
+            open nu.zion.JSON
+            | get glossary.GlossDiv.GlossList.GlossEntry.ID
+        "#);
 
         assert_eq!(actual.out, "SGML");
     })
@@ -43,32 +42,26 @@ fn parses_file_with_multiple_extensions() {
             FileWithContent("file.tar.xz", "this is a tar.xz file"),
         ]);
 
-        let actual = nu!(
-            cwd: dirs.test(), pipeline(
-            r#"
-                hide "from tar.gz" ;
-                hide "from gz" ;
-
-                def "from tar.gz" [] { 'opened tar.gz' } ;
-                def "from gz" [] { 'opened gz' } ;
-                open file.tar.gz
-            "#
-        ));
+        let actual = nu!(cwd: dirs.test(), r#"
+            hide "from tar.gz" ;
+            hide "from gz" ;
+        
+            def "from tar.gz" [] { 'opened tar.gz' } ;
+            def "from gz" [] { 'opened gz' } ;
+            open file.tar.gz
+        "#);
 
         assert_eq!(actual.out, "opened tar.gz");
 
-        let actual2 = nu!(
-            cwd: dirs.test(), pipeline(
-            r#"
-                hide "from tar.xz" ;
-                hide "from xz" ;
-                hide "from tar" ;
-
-                def "from tar" [] { 'opened tar' } ;
-                def "from xz" [] { 'opened xz' } ;
-                open file.tar.xz
-            "#
-        ));
+        let actual2 = nu!(cwd: dirs.test(), r#"
+            hide "from tar.xz" ;
+            hide "from xz" ;
+            hide "from tar" ;
+        
+            def "from tar" [] { 'opened tar' } ;
+            def "from xz" [] { 'opened xz' } ;
+            open file.tar.xz
+        "#);
 
         assert_eq!(actual2.out, "opened xz");
     })
@@ -84,15 +77,12 @@ fn parses_dotfile() {
             "#,
         )]);
 
-        let actual = nu!(
-            cwd: dirs.test(), pipeline(
-            r#"
-                hide "from gitignore" ;
-
-                def "from gitignore" [] { 'opened gitignore' } ;
-                open .gitignore
-            "#
-        ));
+        let actual = nu!(cwd: dirs.test(), r#"
+            hide "from gitignore" ;
+        
+            def "from gitignore" [] { 'opened gitignore' } ;
+            open .gitignore
+        "#);
 
         assert_eq!(actual.out, "opened gitignore");
     })
@@ -111,14 +101,11 @@ fn parses_csv() {
                 "#,
         )]);
 
-        let actual = nu!(
-            cwd: dirs.test(), pipeline(
-            r#"
-                open nu.zion.csv
-                | where author == "Andres N. Robalino"
-                | get source.0
-            "#
-        ));
+        let actual = nu!(cwd: dirs.test(), r#"
+            open nu.zion.csv
+            | where author == "Andres N. Robalino"
+            | get source.0
+        "#);
 
         assert_eq!(actual.out, "Ecuador");
     })
@@ -153,14 +140,11 @@ fn parses_csv() {
 #[cfg(feature = "sqlite")]
 #[test]
 fn parses_sqlite() {
-    let actual = nu!(
-        cwd: "tests/fixtures/formats", pipeline(
-        "
-            open sample.db
-            | columns
-            | length
-        "
-    ));
+    let actual = nu!(cwd: "tests/fixtures/formats", "
+        open sample.db
+        | columns
+        | length
+    ");
 
     assert_eq!(actual.out, "3");
 }
@@ -168,14 +152,11 @@ fn parses_sqlite() {
 #[cfg(feature = "sqlite")]
 #[test]
 fn parses_sqlite_get_column_name() {
-    let actual = nu!(
-        cwd: "tests/fixtures/formats", pipeline(
-        "
-            open sample.db
-            | get strings
-            | get x.0
-        "
-    ));
+    let actual = nu!(cwd: "tests/fixtures/formats", "
+        open sample.db
+        | get strings
+        | get x.0
+    ");
 
     assert_eq!(actual.out, "hello");
 }
@@ -192,48 +173,39 @@ fn parses_toml() {
 
 #[test]
 fn parses_tsv() {
-    let actual = nu!(
-        cwd: "tests/fixtures/formats", pipeline(
-        "
-            open caco3_plastics.tsv
-            | first
-            | get origin
-        "
-    ));
+    let actual = nu!(cwd: "tests/fixtures/formats", "
+        open caco3_plastics.tsv
+        | first
+        | get origin
+    ");
 
     assert_eq!(actual.out, "SPAIN")
 }
 
 #[test]
 fn parses_json() {
-    let actual = nu!(
-        cwd: "tests/fixtures/formats", pipeline(
-        "
-            open sgml_description.json
-            | get glossary.GlossDiv.GlossList.GlossEntry.GlossSee
-        "
-    ));
+    let actual = nu!(cwd: "tests/fixtures/formats", "
+        open sgml_description.json
+        | get glossary.GlossDiv.GlossList.GlossEntry.GlossSee
+    ");
 
     assert_eq!(actual.out, "markup")
 }
 
 #[test]
 fn parses_xml() {
-    let actual = nu!(
-        cwd: "tests/fixtures/formats",
-        pipeline("
-            open jt.xml
-            | get content
-            | where tag == channel
-            | get content
-            | flatten
-            | where tag == item
-            | get content
-            | flatten
-            | where tag == guid
-            | get content.0.content.0
-        ")
-    );
+    let actual = nu!(cwd: "tests/fixtures/formats", "
+        open jt.xml
+        | get content
+        | where tag == channel
+        | get content
+        | flatten
+        | where tag == item
+        | get content
+        | flatten
+        | where tag == guid
+        | get content.0.content.0
+    ");
 
     assert_eq!(actual.out, "https://www.jntrnr.com/off-to-new-adventures/")
 }
@@ -248,36 +220,31 @@ fn errors_if_file_not_found() {
     //
     // This seems to be not directly affected by localization compared to the OS
     // provided error message
-    let expected = "File not found";
 
+    assert!(actual.err.contains("nu::shell::io::file_not_found"));
     assert!(
-        actual.err.contains(expected),
-        "Error:\n{}\ndoes not contain{}",
-        actual.err,
-        expected
+        actual.err.contains(
+            &PathBuf::from_iter(["tests", "fixtures", "formats", "i_dont_exist.txt"])
+                .display()
+                .to_string()
+        )
     );
 }
 
 #[test]
 fn open_wildcard() {
-    let actual = nu!(
-        cwd: "tests/fixtures/formats", pipeline(
-        "
-            open *.nu | where $it =~ echo | length
-        "
-    ));
+    let actual = nu!(cwd: "tests/fixtures/formats", "
+        open *.nu | where $it =~ echo | length
+    ");
 
     assert_eq!(actual.out, "3")
 }
 
 #[test]
 fn open_multiple_files() {
-    let actual = nu!(
-        cwd: "tests/fixtures/formats", pipeline(
-        "
-        open caco3_plastics.csv caco3_plastics.tsv | get tariff_item | math sum
-        "
-    ));
+    let actual = nu!(cwd: "tests/fixtures/formats", "
+    open caco3_plastics.csv caco3_plastics.tsv | get tariff_item | math sum
+    ");
 
     assert_eq!(actual.out, "58309279992")
 }
@@ -300,16 +267,27 @@ fn test_open_block_command() {
 }
 
 #[test]
+fn test_open_with_converter_flags() {
+    // https://github.com/nushell/nushell/issues/13722
+    let actual = nu!(
+        cwd: "tests/fixtures/formats",
+        r#"
+            def "from blockcommandparser" [ --flag ] { if $flag { "yes" } else { "no" } }
+            open sample.blockcommandparser
+        "#
+    );
+
+    assert_eq!(actual.out, "no")
+}
+
+#[test]
 fn open_ignore_ansi() {
     Playground::setup("open_test_ansi", |dirs, sandbox| {
         sandbox.with_files(&[EmptyFile("nu.zion.txt")]);
 
-        let actual = nu!(
-            cwd: dirs.test(), pipeline(
-            "
-                ls | find nu.zion | get 0 | get name | open $in
-            "
-        ));
+        let actual = nu!(cwd: dirs.test(), "
+            ls | find nu.zion | get 0 | get name | open $in
+        ");
 
         assert!(actual.err.is_empty());
     })
@@ -335,8 +313,10 @@ fn open_files_with_glob_metachars(#[case] src_name: &str) {
 
         let actual = nu!(
             cwd: dirs.test(),
-            "open '{}'",
-            src.display(),
+            format!(
+                "open '{}'",
+                src.display(),
+            )
         );
 
         assert!(actual.err.is_empty());
@@ -345,8 +325,10 @@ fn open_files_with_glob_metachars(#[case] src_name: &str) {
         // also test for variables.
         let actual = nu!(
             cwd: dirs.test(),
-            "let f = '{}'; open $f",
-            src.display(),
+            format!(
+                "let f = '{}'; open $f",
+                src.display(),
+            )
         );
         assert!(actual.err.is_empty());
         assert!(actual.out.contains("hello"));
@@ -394,12 +376,57 @@ fn test_content_types_with_open_raw() {
         let result = nu!(cwd: dirs.formats(), "open --raw sample_data.xlsx | metadata");
         assert!(result.out.contains("vnd.openxmlformats-officedocument"));
         let result = nu!(cwd: dirs.formats(), "open --raw sample_def.nu | metadata");
-        assert!(!result.out.contains("content_type"));
+        assert!(result.out.contains("application/x-nuscript"));
         let result = nu!(cwd: dirs.formats(), "open --raw sample.eml | metadata");
         assert!(result.out.contains("message/rfc822"));
         let result = nu!(cwd: dirs.formats(), "open --raw cargo_sample.toml | metadata");
         assert!(result.out.contains("text/x-toml"));
         let result = nu!(cwd: dirs.formats(), "open --raw appveyor.yml | metadata");
         assert!(result.out.contains("application/yaml"));
+    })
+}
+
+#[test]
+fn test_metadata_without_raw() {
+    Playground::setup("open_files_content_type_test", |dirs, _| {
+        let result = nu!(cwd: dirs.formats(), "(open random_numbers.csv | metadata | get content_type?) == null");
+        assert_eq!(result.out, "true");
+        let result = nu!(cwd: dirs.formats(), "open random_numbers.csv | metadata | get source?");
+        assert!(result.out.contains("random_numbers.csv"));
+        let result = nu!(cwd: dirs.formats(), "(open caco3_plastics.tsv | metadata | get content_type?) == null");
+        assert_eq!(result.out, "true");
+        let result = nu!(cwd: dirs.formats(), "open caco3_plastics.tsv | metadata | get source?");
+        assert!(result.out.contains("caco3_plastics.tsv"));
+        let result = nu!(cwd: dirs.formats(), "(open sample-simple.json | metadata | get content_type?) == null");
+        assert_eq!(result.out, "true");
+        let result = nu!(cwd: dirs.formats(), "open sample-simple.json | metadata | get source?");
+        assert!(result.out.contains("sample-simple.json"));
+        // Only when not using nu_plugin_formats
+        let result = nu!(cwd: dirs.formats(), "open sample.ini | metadata");
+        assert!(result.out.contains("text/plain"));
+        let result = nu!(cwd: dirs.formats(), "open sample.ini | metadata | get source?");
+        assert!(result.out.contains("sample.ini"));
+        let result = nu!(cwd: dirs.formats(), "(open sample_data.xlsx | metadata | get content_type?) == null");
+        assert_eq!(result.out, "true");
+        let result = nu!(cwd: dirs.formats(), "open sample_data.xlsx | metadata | get source?");
+        assert!(result.out.contains("sample_data.xlsx"));
+        let result = nu!(cwd: dirs.formats(), "open sample_def.nu | metadata | get content_type?");
+        assert_eq!(result.out, "application/x-nuscript");
+        let result = nu!(cwd: dirs.formats(), "open sample_def.nu | metadata | get source?");
+        assert!(result.out.contains("sample_def"));
+        // Only when not using nu_plugin_formats
+        let result = nu!(cwd: dirs.formats(), "open sample.eml | metadata | get content_type?");
+        assert_eq!(result.out, "message/rfc822");
+        let result = nu!(cwd: dirs.formats(), "open sample.eml | metadata | get source?");
+        assert!(result.out.contains("sample.eml"));
+        let result = nu!(cwd: dirs.formats(), "(open cargo_sample.toml | metadata | get content_type?) == null");
+        assert_eq!(result.out, "true");
+        let result = nu!(cwd: dirs.formats(), "open cargo_sample.toml | metadata | get source?");
+        assert!(result.out.contains("cargo_sample.toml"));
+        let result =
+            nu!(cwd: dirs.formats(), "(open appveyor.yml | metadata | get content_type?) == null");
+        assert_eq!(result.out, "true");
+        let result = nu!(cwd: dirs.formats(), "open appveyor.yml | metadata | get source?");
+        assert!(result.out.contains("appveyor.yml"));
     })
 }

@@ -1,16 +1,17 @@
 use nu_protocol::{
+    CommandWideCompleter, DeclId, ModuleId, Signature, Span, Type, Value, VarId,
     ast::Expr,
     engine::{Command, EngineState, Stack, Visibility},
-    record, ModuleId, Signature, Span, SyntaxShape, Type, Value,
+    record,
 };
 use std::{cmp::Ordering, collections::HashMap};
 
 pub struct ScopeData<'e, 's> {
     engine_state: &'e EngineState,
     stack: &'s Stack,
-    vars_map: HashMap<&'e Vec<u8>, &'e usize>,
-    decls_map: HashMap<&'e Vec<u8>, &'e usize>,
-    modules_map: HashMap<&'e Vec<u8>, &'e usize>,
+    vars_map: HashMap<&'e Vec<u8>, &'e VarId>,
+    decls_map: HashMap<&'e Vec<u8>, &'e DeclId>,
+    modules_map: HashMap<&'e Vec<u8>, &'e ModuleId>,
     visibility: Visibility,
 }
 
@@ -56,13 +57,14 @@ impl<'e, 's> ScopeData<'e, 's> {
             let var_type = Value::string(var.ty.to_string(), span);
             let is_const = Value::bool(var.const_val.is_some(), span);
 
-            let var_value = if let Ok(val) = self.stack.get_var(**var_id, span) {
-                val
-            } else {
-                Value::nothing(span)
-            };
+            let var_value = self
+                .stack
+                .get_var(**var_id, span)
+                .ok()
+                .or(var.const_val.clone())
+                .unwrap_or(Value::nothing(span));
 
-            let var_id_val = Value::int(**var_id as i64, span);
+            let var_id_val = Value::int(var_id.get() as i64, span);
 
             vars.push(Value::record(
                 record! {
@@ -98,7 +100,21 @@ impl<'e, 's> ScopeData<'e, 's> {
                             record! {
                                 "description" => Value::string(x.description, span),
                                 "example" => Value::string(x.example, span),
-                                "result" => x.result.unwrap_or(Value::nothing(span)),
+                                "result" => x.result.unwrap_or(Value::nothing(span)).with_span(span),
+                            },
+                            span,
+                        )
+                    })
+                    .collect();
+
+                let attributes = decl
+                    .attributes()
+                    .into_iter()
+                    .map(|(name, value)| {
+                        Value::record(
+                            record! {
+                                "name" => Value::string(name, span),
+                                "value" => value,
                             },
                             span,
                         )
@@ -111,12 +127,19 @@ impl<'e, 's> ScopeData<'e, 's> {
                     "signatures" => self.collect_signatures(&signature, span),
                     "description" => Value::string(decl.description(), span),
                     "examples" => Value::list(examples, span),
+                    "attributes" => Value::list(attributes, span),
                     "type" => Value::string(decl.command_type().to_string(), span),
                     "is_sub" => Value::bool(decl.is_sub(), span),
+                    "is_const" => Value::bool(decl.is_const(), span),
                     "creates_scope" => Value::bool(signature.creates_scope, span),
                     "extra_description" => Value::string(decl.extra_description(), span),
                     "search_terms" => Value::string(decl.search_terms().join(", "), span),
-                    "decl_id" => Value::int(**decl_id as i64, span),
+                    "complete" => match signature.complete {
+                        Some(CommandWideCompleter::Command(decl_id)) => Value::int(decl_id.get() as i64, span),
+                        Some(CommandWideCompleter::External) => Value::string("external", span),
+                        None => Value::nothing(span),
+                    },
+                    "decl_id" => Value::int(decl_id.get() as i64, span),
                 };
 
                 commands.push(Value::record(record, span))
@@ -188,7 +211,7 @@ impl<'e, 's> ScopeData<'e, 's> {
                 "is_optional" => Value::bool(false, span),
                 "short_flag" => Value::nothing(span),
                 "description" => Value::nothing(span),
-                "custom_completion" => Value::nothing(span),
+                "completion" => Value::nothing(span),
                 "parameter_default" => Value::nothing(span),
             },
             span,
@@ -196,7 +219,11 @@ impl<'e, 's> ScopeData<'e, 's> {
 
         // required_positional
         for req in &signature.required_positional {
-            let custom = extract_custom_completion_from_arg(self.engine_state, &req.shape);
+            let completion = req
+                .completion
+                .as_ref()
+                .map(|compl| compl.to_value(self.engine_state, span))
+                .unwrap_or(Value::nothing(span));
 
             sig_records.push(Value::record(
                 record! {
@@ -206,7 +233,7 @@ impl<'e, 's> ScopeData<'e, 's> {
                     "is_optional" => Value::bool(false, span),
                     "short_flag" => Value::nothing(span),
                     "description" => Value::string(&req.desc, span),
-                    "custom_completion" => Value::string(custom, span),
+                    "completion" => completion,
                     "parameter_default" => Value::nothing(span),
                 },
                 span,
@@ -215,7 +242,12 @@ impl<'e, 's> ScopeData<'e, 's> {
 
         // optional_positional
         for opt in &signature.optional_positional {
-            let custom = extract_custom_completion_from_arg(self.engine_state, &opt.shape);
+            let completion = opt
+                .completion
+                .as_ref()
+                .map(|compl| compl.to_value(self.engine_state, span))
+                .unwrap_or(Value::nothing(span));
+
             let default = if let Some(val) = &opt.default_value {
                 val.clone()
             } else {
@@ -230,7 +262,7 @@ impl<'e, 's> ScopeData<'e, 's> {
                     "is_optional" => Value::bool(true, span),
                     "short_flag" => Value::nothing(span),
                     "description" => Value::string(&opt.desc, span),
-                    "custom_completion" => Value::string(custom, span),
+                    "completion" => completion,
                     "parameter_default" => default,
                 },
                 span,
@@ -240,7 +272,11 @@ impl<'e, 's> ScopeData<'e, 's> {
         // rest_positional
         if let Some(rest) = &signature.rest_positional {
             let name = if rest.name == "rest" { "" } else { &rest.name };
-            let custom = extract_custom_completion_from_arg(self.engine_state, &rest.shape);
+            let completion = rest
+                .completion
+                .as_ref()
+                .map(|compl| compl.to_value(self.engine_state, span))
+                .unwrap_or(Value::nothing(span));
 
             sig_records.push(Value::record(
                 record! {
@@ -250,7 +286,7 @@ impl<'e, 's> ScopeData<'e, 's> {
                     "is_optional" => Value::bool(true, span),
                     "short_flag" => Value::nothing(span),
                     "description" => Value::string(&rest.desc, span),
-                    "custom_completion" => Value::string(custom, span),
+                    "completion" => completion,
                     // rest_positional does have default, but parser prohibits specifying it?!
                     "parameter_default" => Value::nothing(span),
                 },
@@ -267,11 +303,14 @@ impl<'e, 's> ScopeData<'e, 's> {
                 continue;
             }
 
-            let mut custom_completion_command_name: String = "".to_string();
+            let completion = named
+                .completion
+                .as_ref()
+                .map(|compl| compl.to_value(self.engine_state, span))
+                .unwrap_or(Value::nothing(span));
+
             let shape = if let Some(arg) = &named.arg {
                 flag_type = Value::string("named", span);
-                custom_completion_command_name =
-                    extract_custom_completion_from_arg(self.engine_state, arg);
                 Value::string(arg.to_string(), span)
             } else {
                 flag_type = Value::string("switch", span);
@@ -298,7 +337,7 @@ impl<'e, 's> ScopeData<'e, 's> {
                     "is_optional" => Value::bool(!named.required, span),
                     "short_flag" => short_flag,
                     "description" => Value::string(&named.desc, span),
-                    "custom_completion" => Value::string(custom_completion_command_name, span),
+                    "completion" => completion,
                     "parameter_default" => default,
                 },
                 span,
@@ -314,7 +353,7 @@ impl<'e, 's> ScopeData<'e, 's> {
                 "is_optional" => Value::bool(false, span),
                 "short_flag" => Value::nothing(span),
                 "description" => Value::nothing(span),
-                "custom_completion" => Value::nothing(span),
+                "completion" => Value::nothing(span),
                 "parameter_default" => Value::nothing(span),
             },
             span,
@@ -333,7 +372,7 @@ impl<'e, 's> ScopeData<'e, 's> {
                 let record = record! {
                     "name" => Value::string(String::from_utf8_lossy(command_name), span),
                     "description" => Value::string(decl.description(), span),
-                    "decl_id" => Value::int(**decl_id as i64, span),
+                    "decl_id" => Value::int(decl_id.get() as i64, span),
                 };
 
                 externals.push(Value::record(record, span))
@@ -353,7 +392,7 @@ impl<'e, 's> ScopeData<'e, 's> {
                 if let Some(alias) = decl.as_alias() {
                     let aliased_decl_id = if let Expr::Call(wrapped_call) = &alias.wrapped_call.expr
                     {
-                        Value::int(wrapped_call.decl_id as i64, span)
+                        Value::int(wrapped_call.decl_id.get() as i64, span)
                     } else {
                         Value::nothing(span)
                     };
@@ -367,7 +406,7 @@ impl<'e, 's> ScopeData<'e, 's> {
                             "name" => Value::string(String::from_utf8_lossy(&decl_name), span),
                             "expansion" => Value::string(expansion, span),
                             "description" => Value::string(alias.description(), span),
-                            "decl_id" => Value::int(decl_id as i64, span),
+                            "decl_id" => Value::int(decl_id.get() as i64, span),
                             "aliased_decl_id" => aliased_decl_id,
                         },
                         span,
@@ -395,7 +434,7 @@ impl<'e, 's> ScopeData<'e, 's> {
                     Some(Value::record(
                         record! {
                             "name" => Value::string(String::from_utf8_lossy(name_bytes), span),
-                            "decl_id" => Value::int(*decl_id as i64, span),
+                            "decl_id" => Value::int(decl_id.get() as i64, span),
                         },
                         span,
                     ))
@@ -414,7 +453,7 @@ impl<'e, 's> ScopeData<'e, 's> {
                     Some(Value::record(
                         record! {
                             "name" => Value::string(String::from_utf8_lossy(name_bytes), span),
-                            "decl_id" => Value::int(*decl_id as i64, span),
+                            "decl_id" => Value::int(decl_id.get() as i64, span),
                         },
                         span,
                     ))
@@ -433,7 +472,7 @@ impl<'e, 's> ScopeData<'e, 's> {
                     Some(Value::record(
                         record! {
                             "name" => Value::string(String::from_utf8_lossy(name_bytes), span),
-                            "decl_id" => Value::int(*decl_id as i64, span),
+                            "decl_id" => Value::int(decl_id.get() as i64, span),
                         },
                         span,
                     ))
@@ -457,7 +496,7 @@ impl<'e, 's> ScopeData<'e, 's> {
                     record! {
                         "name" => Value::string(String::from_utf8_lossy(name_bytes), span),
                         "type" => Value::string(self.engine_state.get_var(*var_id).ty.to_string(), span),
-                        "var_id" => Value::int(*var_id as i64, span),
+                        "var_id" => Value::int(var_id.get() as i64, span),
                     },
                     span,
                 )
@@ -486,7 +525,8 @@ impl<'e, 's> ScopeData<'e, 's> {
                 "has_env_block" => Value::bool(module.env_block.is_some(), span),
                 "description" => Value::string(module_desc, span),
                 "extra_description" => Value::string(module_extra_desc, span),
-                "module_id" => Value::int(*module_id as i64, span),
+                "module_id" => Value::int(module_id.get() as i64, span),
+                "file" => Value::string(module.file.clone().map_or("unknown".to_string(), |(p, _)| p.path().to_string_lossy().to_string()), span),
             },
             span,
         )
@@ -523,17 +563,6 @@ impl<'e, 's> ScopeData<'e, 's> {
             span,
         )
     }
-}
-
-fn extract_custom_completion_from_arg(engine_state: &EngineState, shape: &SyntaxShape) -> String {
-    return match shape {
-        SyntaxShape::CompleterWrapper(_, custom_completion_decl_id) => {
-            let custom_completion_command = engine_state.get_decl(*custom_completion_decl_id);
-            let custom_completion_command_name: &str = custom_completion_command.name();
-            custom_completion_command_name.to_string()
-        }
-        _ => "".to_string(),
-    };
 }
 
 fn sort_rows(decls: &mut [Value]) {

@@ -1,5 +1,8 @@
 use super::{EngineState, Stack, StateWorkingSet};
-use crate::{engine::Call, Alias, BlockId, Example, OutDest, PipelineData, ShellError, Signature};
+use crate::{
+    Alias, BlockId, DeprecationEntry, Example, OutDest, PipelineData, ShellError, Signature, Value,
+    engine::Call,
+};
 use std::fmt::Display;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,12 +67,16 @@ pub trait Command: Send + Sync + CommandClone {
         Err(ShellError::MissingConstEvalImpl { span: call.head })
     }
 
-    fn examples(&self) -> Vec<Example> {
+    fn examples(&self) -> Vec<Example<'_>> {
         Vec::new()
     }
 
     // Related terms to help with command search
     fn search_terms(&self) -> Vec<&str> {
+        vec![]
+    }
+
+    fn attributes(&self) -> Vec<(String, Value)> {
         vec![]
     }
 
@@ -125,6 +132,10 @@ pub trait Command: Send + Sync + CommandClone {
 
     fn is_plugin(&self) -> bool {
         self.command_type() == CommandType::Plugin
+    }
+
+    fn deprecation_info(&self) -> Vec<DeprecationEntry> {
+        vec![]
     }
 
     fn pipe_redirection(&self) -> (Option<OutDest>, Option<OutDest>) {
