@@ -1,4 +1,4 @@
-use crate::repl::tests::{fail_test, run_test, TestResult};
+use crate::repl::tests::{TestResult, fail_test, run_test, run_test_contains};
 use rstest::rstest;
 
 #[test]
@@ -87,15 +87,23 @@ fn in_used_in_range_to() -> TestResult {
 
 #[test]
 fn help_works_with_missing_requirements() -> TestResult {
-    run_test(r#"each --help | lines | length"#, "72")
+    fail_test(r#"each"#, "missing_positional")?;
+    run_test_contains(r#"each --help"#, "Usage")
 }
 
-#[test]
-fn scope_variable() -> TestResult {
-    run_test(
-        r#"let x = 3; scope variables | where name == "$x" | get type.0"#,
-        "int",
-    )
+#[rstest]
+#[case("let x = 3", "$x", "int", "3")]
+#[case("const x = 3", "$x", "int", "3")]
+fn scope_variable(
+    #[case] var_decl: &str,
+    #[case] exp_name: &str,
+    #[case] exp_type: &str,
+    #[case] exp_value: &str,
+) -> TestResult {
+    let get_var_info =
+        format!(r#"{var_decl}; scope variables | where name == "{exp_name}" | first"#);
+    run_test(&format!(r#"{get_var_info} | get type"#), exp_type)?;
+    run_test(&format!(r#"{get_var_info} | get value"#), exp_value)
 }
 
 #[rstest]
@@ -180,12 +188,12 @@ fn proper_variable_captures_with_nesting() -> TestResult {
 
 #[test]
 fn divide_duration() -> TestResult {
-    run_test(r#"4ms / 4ms"#, "1")
+    run_test(r#"4ms / 4ms"#, "1.0")
 }
 
 #[test]
 fn divide_filesize() -> TestResult {
-    run_test(r#"4mb / 4mb"#, "1")
+    run_test(r#"4mb / 4mb"#, "1.0")
 }
 
 #[test]
@@ -433,8 +441,16 @@ fn better_operator_spans() -> TestResult {
 }
 
 #[test]
+fn call_rest_arg_span() -> TestResult {
+    run_test(
+        r#"let l = [2, 3]; def foo [...rest] { metadata $rest | view span $in.span.start $in.span.end }; foo 1 ...$l"#,
+        "1 ...$l",
+    )
+}
+
+#[test]
 fn range_right_exclusive() -> TestResult {
-    run_test(r#"[1, 4, 5, 8, 9] | range 1..<3 | math sum"#, "9")
+    run_test(r#"[1, 4, 5, 8, 9] | slice 1..<3 | math sum"#, "9")
 }
 
 /// Issue #7872

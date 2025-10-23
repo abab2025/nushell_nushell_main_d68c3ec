@@ -1,17 +1,16 @@
 use nu_protocol::{
+    DeclId, GetSpan, Span, SyntaxShape, VarId,
     ast::{
         Argument, Block, Expr, Expression, ExternalArgument, ImportPatternMember, ListItem,
         MatchPattern, PathMember, Pattern, Pipeline, PipelineElement, PipelineRedirection,
         RecordItem,
     },
     engine::StateWorkingSet,
-    DeclId, Span, SyntaxShape, VarId,
 };
 use std::fmt::{Display, Formatter, Result};
 
 #[derive(Debug, Eq, PartialEq, Ord, Clone, PartialOrd)]
 pub enum FlatShape {
-    And,
     Binary,
     Block,
     Bool,
@@ -19,7 +18,10 @@ pub enum FlatShape {
     Custom(DeclId),
     DateTime,
     Directory,
-    External,
+    // The stored span contains the name of the called external command:
+    // This is only different from the span containing the call's head if this
+    // call is through an alias, and is only useful for its contents (not its location).
+    External(Box<Span>),
     ExternalArg,
     ExternalResolved,
     Filepath,
@@ -36,7 +38,6 @@ pub enum FlatShape {
     MatchPattern,
     Nothing,
     Operator,
-    Or,
     Pipe,
     Range,
     RawString,
@@ -53,7 +54,6 @@ pub enum FlatShape {
 impl FlatShape {
     pub fn as_str(&self) -> &str {
         match self {
-            FlatShape::And => "shape_and",
             FlatShape::Binary => "shape_binary",
             FlatShape::Block => "shape_block",
             FlatShape::Bool => "shape_bool",
@@ -61,7 +61,7 @@ impl FlatShape {
             FlatShape::Custom(_) => "shape_custom",
             FlatShape::DateTime => "shape_datetime",
             FlatShape::Directory => "shape_directory",
-            FlatShape::External => "shape_external",
+            FlatShape::External(_) => "shape_external",
             FlatShape::ExternalArg => "shape_externalarg",
             FlatShape::ExternalResolved => "shape_external_resolved",
             FlatShape::Filepath => "shape_filepath",
@@ -78,7 +78,6 @@ impl FlatShape {
             FlatShape::MatchPattern => "shape_match_pattern",
             FlatShape::Nothing => "shape_nothing",
             FlatShape::Operator => "shape_operator",
-            FlatShape::Or => "shape_or",
             FlatShape::Pipe => "shape_pipe",
             FlatShape::Range => "shape_range",
             FlatShape::RawString => "shape_raw_string",
@@ -187,12 +186,13 @@ fn flatten_expression_into(
     expr: &Expression,
     output: &mut Vec<(Span, FlatShape)>,
 ) {
-    if let Some(custom_completion) = &expr.custom_completion {
-        output.push((expr.span, FlatShape::Custom(*custom_completion)));
-        return;
-    }
-
     match &expr.expr {
+        Expr::AttributeBlock(ab) => {
+            for attr in &ab.attributes {
+                flatten_expression_into(working_set, &attr.expr, output);
+            }
+            flatten_expression_into(working_set, &ab.item, output);
+        }
         Expr::BinaryOp(lhs, op, rhs) => {
             flatten_expression_into(working_set, lhs, output);
             flatten_expression_into(working_set, op, output);
@@ -214,13 +214,13 @@ fn flatten_expression_into(
             let block = working_set.get_block(*block_id);
             let flattened = flatten_block(working_set, block);
 
-            if let Some(first) = flattened.first() {
-                if first.0.start > outer_span.start {
-                    output.push((
-                        Span::new(outer_span.start, first.0.start),
-                        FlatShape::Closure,
-                    ));
-                }
+            if let Some(first) = flattened.first()
+                && first.0.start > outer_span.start
+            {
+                output.push((
+                    Span::new(outer_span.start, first.0.start),
+                    FlatShape::Closure,
+                ));
             }
 
             let last = if let Some(last) = flattened.last() {
@@ -230,7 +230,8 @@ fn flatten_expression_into(
                     None
                 }
             } else {
-                None
+                // for empty closures
+                Some((outer_span, FlatShape::Closure))
             };
 
             output.extend(flattened);
@@ -243,10 +244,10 @@ fn flatten_expression_into(
 
             let flattened = flatten_block(working_set, working_set.get_block(*block_id));
 
-            if let Some(first) = flattened.first() {
-                if first.0.start > outer_span.start {
-                    output.push((Span::new(outer_span.start, first.0.start), FlatShape::Block));
-                }
+            if let Some(first) = flattened.first()
+                && first.0.start > outer_span.start
+            {
+                output.push((Span::new(outer_span.start, first.0.start), FlatShape::Block));
             }
 
             let last = if let Some(last) = flattened.last() {
@@ -323,7 +324,16 @@ fn flatten_expression_into(
         }
         Expr::ExternalCall(head, args) => {
             if let Expr::String(..) | Expr::GlobPattern(..) = &head.expr {
-                output.push((head.span, FlatShape::External));
+                output.push((
+                    head.span,
+                    // If this external call is through an alias, then head.span contains the
+                    // name of the alias (needed to highlight the right thing), but we also need
+                    // the name of the aliased command (to decide *how* to highlight the call).
+                    // The parser actually created this head by cloning from the alias's definition
+                    // and then just overwriting the `span` field - but `span_id` still points to
+                    // the original span, so we can recover it from there.
+                    FlatShape::External(Box::new(working_set.get_span(head.span_id))),
+                ));
             } else {
                 flatten_expression_into(working_set, head, output);
             }
@@ -418,10 +428,10 @@ fn flatten_expression_into(
                     ListItem::Item(expr) => {
                         let flattened = flatten_expression(working_set, expr);
 
-                        if let Some(first) = flattened.first() {
-                            if first.0.start > last_end {
-                                output.push((Span::new(last_end, first.0.start), FlatShape::List));
-                            }
+                        if let Some(first) = flattened.first()
+                            && first.0.start > last_end
+                        {
+                            output.push((Span::new(last_end, first.0.start), FlatShape::List));
                         }
 
                         if let Some(last) = flattened.last() {
@@ -438,10 +448,10 @@ fn flatten_expression_into(
                         last_end = op_span.end;
 
                         let flattened_inner = flatten_expression(working_set, expr);
-                        if let Some(first) = flattened_inner.first() {
-                            if first.0.start > last_end {
-                                output.push((Span::new(last_end, first.0.start), FlatShape::List));
-                            }
+                        if let Some(first) = flattened_inner.first()
+                            && first.0.start > last_end
+                        {
+                            output.push((Span::new(last_end, first.0.start), FlatShape::List));
                         }
                         if let Some(last) = flattened_inner.last() {
                             last_end = last.0.end;
@@ -461,18 +471,18 @@ fn flatten_expression_into(
                 flatten_expression_into(working_set, expr, &mut flattened);
             }
 
-            if let Some(first) = flattened.first() {
-                if first.0.start != expr.span.start {
-                    // If we aren't a bare word interpolation, also highlight the outer quotes
-                    output.push((
-                        Span::new(expr.span.start, expr.span.start + 2),
-                        FlatShape::StringInterpolation,
-                    ));
-                    flattened.push((
-                        Span::new(expr.span.end - 1, expr.span.end),
-                        FlatShape::StringInterpolation,
-                    ));
-                }
+            if let Some(first) = flattened.first()
+                && first.0.start != expr.span.start
+            {
+                // If we aren't a bare word interpolation, also highlight the outer quotes
+                output.push((
+                    Span::new(expr.span.start, expr.span.start + 2),
+                    FlatShape::StringInterpolation,
+                ));
+                flattened.push((
+                    Span::new(expr.span.end - 1, expr.span.end),
+                    FlatShape::StringInterpolation,
+                ));
             }
             output.extend(flattened);
         }
@@ -505,22 +515,20 @@ fn flatten_expression_into(
                         let flattened_lhs = flatten_expression(working_set, key);
                         let flattened_rhs = flatten_expression(working_set, val);
 
-                        if let Some(first) = flattened_lhs.first() {
-                            if first.0.start > last_end {
-                                output
-                                    .push((Span::new(last_end, first.0.start), FlatShape::Record));
-                            }
+                        if let Some(first) = flattened_lhs.first()
+                            && first.0.start > last_end
+                        {
+                            output.push((Span::new(last_end, first.0.start), FlatShape::Record));
                         }
                         if let Some(last) = flattened_lhs.last() {
                             last_end = last.0.end;
                         }
                         output.extend(flattened_lhs);
 
-                        if let Some(first) = flattened_rhs.first() {
-                            if first.0.start > last_end {
-                                output
-                                    .push((Span::new(last_end, first.0.start), FlatShape::Record));
-                            }
+                        if let Some(first) = flattened_rhs.first()
+                            && first.0.start > last_end
+                        {
+                            output.push((Span::new(last_end, first.0.start), FlatShape::Record));
                         }
                         if let Some(last) = flattened_rhs.last() {
                             last_end = last.0.end;
@@ -536,11 +544,10 @@ fn flatten_expression_into(
                         last_end = op_span.end;
 
                         let flattened = flatten_expression(working_set, record);
-                        if let Some(first) = flattened.first() {
-                            if first.0.start > last_end {
-                                output
-                                    .push((Span::new(last_end, first.0.start), FlatShape::Record));
-                            }
+                        if let Some(first) = flattened.first()
+                            && first.0.start > last_end
+                        {
+                            output.push((Span::new(last_end, first.0.start), FlatShape::Record));
                         }
                         if let Some(last) = flattened.last() {
                             last_end = last.0.end;
@@ -567,10 +574,10 @@ fn flatten_expression_into(
 
             for col in table.columns.as_ref() {
                 let flattened = flatten_expression(working_set, col);
-                if let Some(first) = flattened.first() {
-                    if first.0.start > last_end {
-                        output.push((Span::new(last_end, first.0.start), FlatShape::Table));
-                    }
+                if let Some(first) = flattened.first()
+                    && first.0.start > last_end
+                {
+                    output.push((Span::new(last_end, first.0.start), FlatShape::Table));
                 }
 
                 if let Some(last) = flattened.last() {
@@ -582,10 +589,10 @@ fn flatten_expression_into(
             for row in table.rows.as_ref() {
                 for expr in row.as_ref() {
                     let flattened = flatten_expression(working_set, expr);
-                    if let Some(first) = flattened.first() {
-                        if first.0.start > last_end {
-                            output.push((Span::new(last_end, first.0.start), FlatShape::Table));
-                        }
+                    if let Some(first) = flattened.first()
+                        && first.0.start > last_end
+                    {
+                        output.push((Span::new(last_end, first.0.start), FlatShape::Table));
                     }
 
                     if let Some(last) = flattened.last() {
@@ -648,7 +655,9 @@ fn flatten_pattern_into(match_pattern: &MatchPattern, output: &mut Vec<(Span, Fl
                 output.push((match_pattern.span, FlatShape::MatchPattern));
             }
         }
-        Pattern::Value(_) => output.push((match_pattern.span, FlatShape::MatchPattern)),
+        Pattern::Expression(_) | Pattern::Value(_) => {
+            output.push((match_pattern.span, FlatShape::MatchPattern))
+        }
         Pattern::Variable(var_id) => output.push((match_pattern.span, FlatShape::VarDecl(*var_id))),
         Pattern::Rest(var_id) => output.push((match_pattern.span, FlatShape::VarDecl(*var_id))),
         Pattern::Or(patterns) => {

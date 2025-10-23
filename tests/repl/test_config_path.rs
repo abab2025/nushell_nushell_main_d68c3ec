@@ -20,6 +20,27 @@ fn adjust_canonicalization<P: AsRef<Path>>(p: P) -> String {
     }
 }
 
+/// The default Nushell config directory, ignoring XDG_CONFIG_HOME
+fn non_xdg_config_dir() -> AbsolutePathBuf {
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    let config_dir = dirs::config_dir().expect("Could not get config directory");
+
+    // On Linux, dirs::config_dir checks $XDG_CONFIG_HOME first, then gets $HOME/.config,
+    // so we have to get $HOME ourselves
+    #[cfg(target_os = "linux")]
+    let config_dir = {
+        let mut dir = dirs::home_dir().expect("Could not get config directory");
+        dir.push(".config");
+        dir
+    };
+
+    let config_dir = config_dir.canonicalize().unwrap_or(config_dir);
+    let mut config_dir_nushell =
+        AbsolutePathBuf::try_from(config_dir).expect("Invalid config directory");
+    config_dir_nushell.push("nushell");
+    config_dir_nushell
+}
+
 /// Make the config directory a symlink that points to a temporary folder, and also makes
 /// the nushell directory inside a symlink.
 /// Returns the path to the `nushell` config folder inside, via the symlink.
@@ -78,9 +99,9 @@ fn run_interactive_stderr(xdg_config_home: impl AsRef<Path>) -> String {
         .output()
         .expect("Should have outputted");
 
-    return String::from_utf8_lossy(&child_output.stderr)
+    String::from_utf8_lossy(&child_output.stderr)
         .trim()
-        .to_string();
+        .to_string()
 }
 
 fn test_config_path_helper(
@@ -137,11 +158,11 @@ fn test_config_path_helper(
     }
 }
 
+/// Test that the config files are in the right places when XDG_CONFIG_HOME isn't set
 #[test]
 fn test_default_config_path() {
     Playground::setup("default_config_path", |_, playground| {
-        let config_dir = nu_path::config_dir().expect("Could not get config directory");
-        test_config_path_helper(playground, config_dir.join("nushell"));
+        test_config_path_helper(playground, non_xdg_config_dir());
     });
 }
 
@@ -221,8 +242,8 @@ fn test_default_config_path_symlinked_config_files() {
 
 #[test]
 fn test_alternate_config_path() {
-    let config_file = "crates/nu-utils/src/sample_config/default_config.nu";
-    let env_file = "crates/nu-utils/src/sample_config/default_env.nu";
+    let config_file = "crates/nu-utils/src/default_files/scaffold_config.nu";
+    let env_file = "crates/nu-utils/src/default_files/scaffold_env.nu";
 
     let cwd = std::env::current_dir().expect("Could not get current working directory");
 
@@ -243,16 +264,36 @@ fn test_alternate_config_path() {
 }
 
 #[test]
+fn use_last_config_path() {
+    let config_file = "crates/nu-utils/src/default_files/scaffold_config.nu";
+    let env_file = "crates/nu-utils/src/default_files/scaffold_env.nu";
+
+    let cwd = std::env::current_dir().expect("Could not get current working directory");
+
+    let config_path =
+        nu_path::canonicalize_with(config_file, &cwd).expect("Could not get config path");
+    let actual = nu!(
+        cwd: &cwd,
+        format!("nu --config non-existing-path --config another-random-path.nu --config {config_path:?} -c '$nu.config-path'")
+    );
+    assert_eq!(actual.out, config_path.to_string_lossy().to_string());
+
+    let env_path = nu_path::canonicalize_with(env_file, &cwd).expect("Could not get env path");
+    let actual = nu!(
+        cwd: &cwd,
+        format!("nu --env-config non-existing-path --env-config {env_path:?} -c '$nu.env-path'")
+    );
+    assert_eq!(actual.out, env_path.to_string_lossy().to_string());
+}
+
+#[test]
 fn test_xdg_config_empty() {
     Playground::setup("xdg_config_empty", |_, playground| {
         playground.with_env("XDG_CONFIG_HOME", "");
 
         let actual = run(playground, "$nu.default-config-dir");
-        let expected = dirs::config_dir().unwrap().join("nushell");
-        assert_eq!(
-            actual,
-            adjust_canonicalization(expected.canonicalize().unwrap_or(expected))
-        );
+        let expected = non_xdg_config_dir();
+        assert_eq!(actual, adjust_canonicalization(expected));
     });
 }
 
@@ -263,19 +304,15 @@ fn test_xdg_config_bad() {
         playground.with_env("XDG_CONFIG_HOME", xdg_config_home);
 
         let actual = run(playground, "$nu.default-config-dir");
-        let expected = dirs::config_dir().unwrap().join("nushell");
-        assert_eq!(
-            actual,
-            adjust_canonicalization(expected.canonicalize().unwrap_or(expected))
-        );
+        let expected = non_xdg_config_dir();
+        assert_eq!(actual, adjust_canonicalization(expected));
 
         #[cfg(not(windows))]
         {
             let stderr = run_interactive_stderr(xdg_config_home);
             assert!(
                 stderr.contains("xdg_config_home_invalid"),
-                "stderr was {}",
-                stderr
+                "stderr was {stderr}"
             );
         }
     });
@@ -293,8 +330,85 @@ fn test_xdg_config_symlink() {
         let stderr = run_interactive_stderr(playground.cwd().join(config_link));
         assert!(
             !stderr.contains("xdg_config_home_invalid"),
-            "stderr was {}",
-            stderr
+            "stderr was {stderr}"
         );
     });
+}
+
+#[test]
+fn no_config_does_not_load_env_files() {
+    let nu = nu_test_support::fs::executable_path().display().to_string();
+    let cmd = format!(
+        r#"
+            {nu} -n -c "view files | where filename =~ 'env\\.nu$' | length"
+        "#
+    );
+    let actual = nu!(cmd);
+
+    assert_eq!(actual.out, "0");
+}
+
+#[test]
+fn no_config_does_not_load_config_files() {
+    let nu = nu_test_support::fs::executable_path().display().to_string();
+    let cmd = format!(
+        r#"
+            {nu} -n -c "view files | where filename =~ 'config\\.nu$' | length"
+        "#
+    );
+    let actual = nu!(cmd);
+
+    assert_eq!(actual.out, "0");
+}
+
+#[test]
+fn commandstring_does_not_load_config_files() {
+    let nu = nu_test_support::fs::executable_path().display().to_string();
+    let cmd = format!(
+        r#"
+            {nu} -c "view files | where filename =~ 'config\\.nu$' | length"
+        "#
+    );
+    let actual = nu!(cmd);
+
+    assert_eq!(actual.out, "0");
+}
+
+#[test]
+fn commandstring_does_not_load_user_env() {
+    let nu = nu_test_support::fs::executable_path().display().to_string();
+    let cmd = format!(
+        r#"
+            {nu} -c "view files | where filename =~ '[^_]env\\.nu$' | length"
+        "#
+    );
+    let actual = nu!(cmd);
+
+    assert_eq!(actual.out, "0");
+}
+
+#[test]
+fn commandstring_loads_default_env() {
+    let nu = nu_test_support::fs::executable_path().display().to_string();
+    let cmd = format!(
+        r#"
+            {nu} -c "view files | where filename =~ 'default_env\\.nu$' | length"
+        "#
+    );
+    let actual = nu!(cmd);
+
+    assert_eq!(actual.out, "1");
+}
+
+#[test]
+fn commandstring_populates_config_record() {
+    let nu = nu_test_support::fs::executable_path().display().to_string();
+    let cmd = format!(
+        r#"
+            {nu} --no-std-lib -n -c "$env.config.show_banner"
+        "#
+    );
+    let actual = nu!(cmd);
+
+    assert_eq!(actual.out, "true");
 }

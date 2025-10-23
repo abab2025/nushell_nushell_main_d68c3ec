@@ -1,12 +1,15 @@
-use crate::{values::CustomValueSupport, PolarsPlugin};
+use crate::{
+    PolarsPlugin,
+    values::{CustomValueSupport, PolarsPluginType},
+};
 
 use super::super::super::values::{Column, NuDataFrame};
 
 use nu_plugin::{EngineInterface, EvaluatedCall, PluginCommand};
 use nu_protocol::{
-    Category, Example, LabeledError, PipelineData, ShellError, Signature, Span, Type, Value,
+    Category, Example, LabeledError, PipelineData, ShellError, Signature, Span, Value,
 };
-use polars::prelude::{arg_where, col, IntoLazy};
+use polars::prelude::{IntoLazy, arg_where, col};
 
 #[derive(Clone)]
 pub struct ArgTrue;
@@ -28,14 +31,20 @@ impl PluginCommand for ArgTrue {
 
     fn signature(&self) -> Signature {
         Signature::build(self.name())
-            .input_output_type(
-                Type::Custom("dataframe".into()),
-                Type::Custom("dataframe".into()),
-            )
+            .input_output_types(vec![
+                (
+                    PolarsPluginType::NuDataFrame.into(),
+                    PolarsPluginType::NuDataFrame.into(),
+                ),
+                (
+                    PolarsPluginType::NuLazyFrame.into(),
+                    PolarsPluginType::NuLazyFrame.into(),
+                ),
+            ])
             .category(Category::Custom("dataframe".into()))
     }
 
-    fn examples(&self) -> Vec<Example> {
+    fn examples(&self) -> Vec<Example<'_>> {
         vec![Example {
             description: "Returns indexes where values are true",
             example: "[false true false] | polars into-df | polars arg-true",
@@ -60,7 +69,10 @@ impl PluginCommand for ArgTrue {
         call: &EvaluatedCall,
         input: PipelineData,
     ) -> Result<PipelineData, LabeledError> {
-        command(plugin, engine, call, input).map_err(LabeledError::from)
+        let metadata = input.metadata();
+        command(plugin, engine, call, input)
+            .map_err(LabeledError::from)
+            .map(|pd| pd.set_metadata(metadata))
     }
 }
 
@@ -84,7 +96,7 @@ fn command(
 
     match columns.first() {
         Some(column) => {
-            let expression = arg_where(col(column).eq(true)).alias("arg_true");
+            let expression = arg_where(col((*column).clone()).eq(true)).alias("arg_true");
             let res: NuDataFrame = df
                 .as_ref()
                 .clone()

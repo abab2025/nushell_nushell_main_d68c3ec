@@ -1,15 +1,16 @@
 use nu_plugin::{EngineInterface, EvaluatedCall, PluginCommand};
 use nu_protocol::{
-    Category, Example, LabeledError, PipelineData, ShellError, Signature, Span, SyntaxShape, Type,
-    Value,
+    Category, Example, LabeledError, PipelineData, ShellError, Signature, Span, SyntaxShape, Value,
 };
 
-use polars_ops::pivot::{pivot, PivotAgg};
+use chrono::DateTime;
+use polars::prelude::Expr;
+use polars_lazy::frame::pivot::{pivot, pivot_stable};
 
 use crate::{
-    dataframe::values::utils::convert_columns_string,
-    values::{Column, CustomValueSupport, PolarsPluginObject},
     PolarsPlugin,
+    dataframe::values::utils::convert_columns_string,
+    values::{Column, CustomValueSupport, NuExpression, PolarsPluginObject, PolarsPluginType},
 };
 
 use crate::values::NuDataFrame;
@@ -25,7 +26,7 @@ impl PluginCommand for PivotDF {
     }
 
     fn description(&self) -> &str {
-        "Pivot a DataFrame from wide to long format."
+        "Pivot a DataFrame from long to wide format."
     }
 
     fn signature(&self) -> Signature {
@@ -50,9 +51,15 @@ impl PluginCommand for PivotDF {
             )
             .named(
                 "aggregate",
-                SyntaxShape::String,
-                "Aggregation to apply when pivoting. The following are supported: first, sum, min, max, mean, median, count, last",
+                SyntaxShape::Any,
+                "Aggregation to apply when pivoting. The following are supported: first, sum, min, max, mean, median, count, last, or a custom expression",
                 Some('a'),
+            )
+            .named(
+                "separator",
+                SyntaxShape::String,
+                "Delimiter in generated column names in case of multiple `values` columns (default '_')",
+                Some('p'),
             )
             .switch(
                 "sort",
@@ -64,40 +71,129 @@ impl PluginCommand for PivotDF {
                 "Whether or not to use the polars streaming engine. Only valid for lazy dataframes",
                 Some('t'),
             )
-            .input_output_type(
-                Type::Custom("dataframe".into()),
-                Type::Custom("dataframe".into()),
+            .switch(
+                "stable",
+                "Perform a stable pivot.",
+                None,
             )
+            .input_output_types(vec![
+                (
+                    PolarsPluginType::NuDataFrame.into(),
+                    PolarsPluginType::NuDataFrame.into(),
+                ),
+                (
+                    PolarsPluginType::NuLazyFrame.into(),
+                    PolarsPluginType::NuLazyFrame.into(),
+                ),
+            ])
             .category(Category::Custom("dataframe".into()))
     }
 
-    fn examples(&self) -> Vec<Example> {
+    fn examples(&self) -> Vec<Example<'_>> {
         vec![
             Example {
-                example: "[[name subject test_1 test_2]; [Cady maths 98 100] [Cady physics 99 100] [Karen maths 61 60] [Karen physics 58 60]] | polars into-df |  polars pivot --on [subject] --index [name] --values [test_1]",
                 description: "Perform a pivot in order to show individuals test score by subject",
+                example: "[[name subject date test_1 test_2]; [Cady maths 2025-04-01 98 100] [Cady physics 2025-04-01 99 100] [Karen maths 2025-04-02 61 60] [Karen physics 2025-04-02 58 60]] | polars into-df |  polars pivot --on [subject] --index [name date] --values [test_1]",
                 result: Some(
                     NuDataFrame::try_from_columns(
                         vec![
                             Column::new(
                                 "name".to_string(),
-                                vec![Value::string("Cady", Span::test_data()), Value::string("Karen", Span::test_data())],
+                                vec![
+                                    Value::string("Cady", Span::test_data()),
+                                    Value::string("Karen", Span::test_data()),
+                                ],
+                            ),
+                            Column::new(
+                                "date".to_string(),
+                                vec![
+                                    Value::date(
+                                        DateTime::parse_from_str(
+                                            "2025-04-01 00:00:00 +0000",
+                                            "%Y-%m-%d %H:%M:%S %z",
+                                        )
+                                        .expect("date calculation should not fail in test"),
+                                        Span::test_data(),
+                                    ),
+                                    Value::date(
+                                        DateTime::parse_from_str(
+                                            "2025-04-02 00:00:00 +0000",
+                                            "%Y-%m-%d %H:%M:%S %z",
+                                        )
+                                        .expect("date calculation should not fail in test"),
+                                        Span::test_data(),
+                                    ),
+                                ],
                             ),
                             Column::new(
                                 "maths".to_string(),
-                                vec![Value::int(98, Span::test_data()), Value::int(61, Span::test_data())],
+                                vec![
+                                    Value::int(98, Span::test_data()),
+                                    Value::int(61, Span::test_data()),
+                                ],
                             ),
                             Column::new(
                                 "physics".to_string(),
-                                vec![Value::int(99, Span::test_data()), Value::int(58, Span::test_data())],
+                                vec![
+                                    Value::int(99, Span::test_data()),
+                                    Value::int(58, Span::test_data()),
+                                ],
                             ),
                         ],
                         None,
                     )
                     .expect("simple df for test should not fail")
-                    .into_value(Span::unknown())
-                )
-            }
+                    .into_value(Span::unknown()),
+                ),
+            },
+            Example {
+                description: "Perform a pivot with multiple `values` columns with a separator",
+                example: "[[name subject date test_1 test_2 grade_1 grade_2]; [Cady maths 2025-04-01 98 100 A A] [Cady physics 2025-04-01 99 100 A A] [Karen maths 2025-04-02 61 60 D D] [Karen physics 2025-04-02 58 60 D D]] | polars into-df |  polars pivot --on [subject] --index [name] --values [test_1 grade_1] --separator /",
+                result: Some(
+                    NuDataFrame::try_from_columns(
+                        vec![
+                            Column::new(
+                                "name".to_string(),
+                                vec![
+                                    Value::string("Cady", Span::test_data()),
+                                    Value::string("Karen", Span::test_data()),
+                                ],
+                            ),
+                            Column::new(
+                                "test_1/maths".to_string(),
+                                vec![
+                                    Value::int(98, Span::test_data()),
+                                    Value::int(61, Span::test_data()),
+                                ],
+                            ),
+                            Column::new(
+                                "test_1/physics".to_string(),
+                                vec![
+                                    Value::int(99, Span::test_data()),
+                                    Value::int(58, Span::test_data()),
+                                ],
+                            ),
+                            Column::new(
+                                "grade_1/maths".to_string(),
+                                vec![
+                                    Value::string("A", Span::test_data()),
+                                    Value::string("D", Span::test_data()),
+                                ],
+                            ),
+                            Column::new(
+                                "grade_1/physics".to_string(),
+                                vec![
+                                    Value::string("A", Span::test_data()),
+                                    Value::string("D", Span::test_data()),
+                                ],
+                            ),
+                        ],
+                        None,
+                    )
+                    .expect("simple df for test should not fail")
+                    .into_value(Span::unknown()),
+                ),
+            },
         ]
     }
 
@@ -108,6 +204,7 @@ impl PluginCommand for PivotDF {
         call: &EvaluatedCall,
         input: PipelineData,
     ) -> Result<PipelineData, LabeledError> {
+        let metadata = input.metadata();
         match PolarsPluginObject::try_from_pipeline(plugin, input, call.head)? {
             PolarsPluginObject::NuDataFrame(df) => command_eager(plugin, engine, call, df),
             PolarsPluginObject::NuLazyFrame(lazy) => {
@@ -122,6 +219,7 @@ impl PluginCommand for PivotDF {
             }),
         }
         .map_err(LabeledError::from)
+        .map(|pd| pd.set_metadata(metadata))
     }
 }
 
@@ -135,32 +233,42 @@ fn command_eager(
     let index_col: Vec<Value> = call.get_flag("index")?.expect("required value");
     let val_col: Vec<Value> = call.get_flag("values")?.expect("required value");
 
-    let (on_col_string, id_col_span) = convert_columns_string(on_col, call.head)?;
-    let (index_col_string, index_col_span) = convert_columns_string(index_col, call.head)?;
-    let (val_col_string, val_col_span) = convert_columns_string(val_col, call.head)?;
+    let (on_col_string, ..) = convert_columns_string(on_col, call.head)?;
+    let (index_col_string, ..) = convert_columns_string(index_col, call.head)?;
+    let (val_col_string, ..) = convert_columns_string(val_col, call.head)?;
 
-    check_column_datatypes(df.as_ref(), &on_col_string, id_col_span)?;
-    check_column_datatypes(df.as_ref(), &index_col_string, index_col_span)?;
-    check_column_datatypes(df.as_ref(), &val_col_string, val_col_span)?;
-
-    let aggregate: Option<PivotAgg> = call
-        .get_flag::<String>("aggregate")?
-        .map(pivot_agg_for_str)
+    let aggregate: Option<Expr> = call
+        .get_flag::<Value>("aggregate")?
+        .map(|val| pivot_agg_for_value(plugin, val))
         .transpose()?;
 
-    let sort = call.has_flag("sort")?;
+    let separator: Option<String> = call.get_flag::<String>("separator")?;
 
+    let sort = call.has_flag("sort")?;
+    let stable = call.has_flag("stable")?;
     let polars_df = df.to_polars();
-    // todo add other args
-    let pivoted = pivot(
-        &polars_df,
-        &on_col_string,
-        Some(&index_col_string),
-        Some(&val_col_string),
-        sort,
-        aggregate,
-        None,
-    )
+
+    let pivoted = if stable {
+        pivot_stable(
+            &polars_df,
+            &on_col_string,
+            Some(&index_col_string),
+            Some(&val_col_string),
+            sort,
+            aggregate,
+            separator.as_deref(),
+        )
+    } else {
+        pivot(
+            &polars_df,
+            &on_col_string,
+            Some(&index_col_string),
+            Some(&val_col_string),
+            sort,
+            aggregate,
+            separator.as_deref(),
+        )
+    }
     .map_err(|e| ShellError::GenericError {
         error: format!("Pivot error: {e}"),
         msg: "".into(),
@@ -173,6 +281,7 @@ fn command_eager(
     res.to_pipeline_data(plugin, engine, call.head)
 }
 
+#[allow(dead_code)]
 fn check_column_datatypes<T: AsRef<str>>(
     df: &polars::prelude::DataFrame,
     cols: &[T],
@@ -230,23 +339,38 @@ fn check_column_datatypes<T: AsRef<str>>(
     Ok(())
 }
 
-fn pivot_agg_for_str(agg: impl AsRef<str>) -> Result<PivotAgg, ShellError> {
-    match agg.as_ref() {
-        "first" => Ok(PivotAgg::First),
-        "sum" => Ok(PivotAgg::Sum),
-        "min" => Ok(PivotAgg::Min),
-        "max" => Ok(PivotAgg::Max),
-        "mean" => Ok(PivotAgg::Mean),
-        "median" => Ok(PivotAgg::Median),
-        "count" => Ok(PivotAgg::Count),
-        "last" => Ok(PivotAgg::Last),
-        s => Err(ShellError::GenericError {
-            error: format!("{s} is not a valid aggregation"),
+fn pivot_agg_for_value(plugin: &PolarsPlugin, agg: Value) -> Result<Expr, ShellError> {
+    match agg {
+        Value::String { val, .. } => match val.as_str() {
+            "first" => Ok(polars::prelude::first().as_expr()),
+            "sum" => Ok(polars::prelude::sum("*")),
+            "min" => Ok(polars::prelude::min("*")),
+            "max" => Ok(polars::prelude::max("*")),
+            "mean" => Ok(polars::prelude::mean("*")),
+            "median" => Ok(polars::prelude::median("*")),
+            "count" => Ok(polars::prelude::len()),
+            "len" => Ok(polars::prelude::len()),
+            "last" => Ok(polars::prelude::last().as_expr()),
+            s => Err(ShellError::GenericError {
+                error: format!("{s} is not a valid aggregation"),
+                msg: "".into(),
+                span: None,
+                help: Some(
+                    "Use one of the following: first, sum, min, max, mean, median, count, last"
+                        .into(),
+                ),
+                inner: vec![],
+            }),
+        },
+        Value::Custom { .. } => {
+            let expr = NuExpression::try_from_value(plugin, &agg)?;
+            Ok(expr.into_polars())
+        }
+        _ => Err(ShellError::GenericError {
+            error: "Aggregation must be a string or expression".into(),
             msg: "".into(),
-            span: None,
-            help: Some(
-                "Use one of the following: first, sum, min, max, mean, median, count, last".into(),
-            ),
+            span: Some(agg.span()),
+            help: None,
             inner: vec![],
         }),
     }

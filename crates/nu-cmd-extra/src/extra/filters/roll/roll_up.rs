@@ -1,4 +1,4 @@
-use super::{vertical_rotate_value, VerticalDirection};
+use super::{VerticalDirection, vertical_rotate_value};
 use nu_engine::command_prelude::*;
 
 #[derive(Clone)]
@@ -25,7 +25,7 @@ impl Command for RollUp {
         "Roll table rows up."
     }
 
-    fn examples(&self) -> Vec<Example> {
+    fn examples(&self) -> Vec<Example<'_>> {
         vec![Example {
             description: "Rolls rows up",
             example: "[[a b]; [1 2] [3 4] [5 6]] | roll up",
