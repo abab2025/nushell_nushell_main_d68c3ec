@@ -7,8 +7,8 @@ use polars::{prelude::NamedFrom, series::Series};
 use uuid::Uuid;
 
 use crate::{
-    values::{CustomValueSupport, NuDataFrame},
     PolarsPlugin,
+    values::{CustomValueSupport, NuDataFrame, PolarsPluginType},
 };
 
 #[derive(Clone)]
@@ -28,21 +28,26 @@ impl PluginCommand for CacheGet {
     fn signature(&self) -> Signature {
         Signature::build(self.name())
             .required("key", SyntaxShape::String, "Key of objects to get")
-            .input_output_types(vec![
-                (Type::Any, Type::Custom("dataframe".into())),
-                (Type::Any, Type::Custom("expression".into())),
-            ])
+            .input_output_types(
+                PolarsPluginType::types()
+                    .iter()
+                    .map(|t| (Type::Any, Type::from(*t)))
+                    .collect(),
+            )
             .category(Category::Custom("dataframe".into()))
     }
 
-    fn examples(&self) -> Vec<Example> {
+    fn examples(&self) -> Vec<Example<'_>> {
         vec![Example {
             description: "Get a stored object",
             example: r#"let df = ([[a b];[1 2] [3 4]] | polars into-df);
     polars store-ls | get key | first | polars store-get $in"#,
             result: Some(
                 NuDataFrame::try_from_series_vec(
-                    vec![Series::new("a", &[1_i64, 3]), Series::new("b", &[2_i64, 4])],
+                    vec![
+                        Series::new("a".into(), &[1_i64, 3]),
+                        Series::new("b".into(), &[2_i64, 4]),
+                    ],
                     Span::test_data(),
                 )
                 .expect("could not create dataframe")
@@ -69,7 +74,7 @@ impl PluginCommand for CacheGet {
             Value::nothing(call.head)
         };
 
-        Ok(PipelineData::Value(value, None))
+        Ok(PipelineData::value(value, None))
     }
 }
 

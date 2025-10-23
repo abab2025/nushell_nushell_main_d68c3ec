@@ -323,9 +323,7 @@ fn repeat_vertical(
     c: char,
     style: TextStyle,
 ) {
-    let text = std::iter::repeat(c)
-        .take(width as usize)
-        .collect::<String>();
+    let text = std::iter::repeat_n(c, width as usize).collect::<String>();
     let style = text_style_to_tui_style(style);
     let span = Span::styled(text, style);
 
@@ -375,9 +373,9 @@ fn get_widget_width(w: &BinaryWidget) -> usize {
 
 fn usize_to_hex(n: usize, width: usize) -> String {
     if width == 0 {
-        format!("{:x}", n)
+        format!("{n:x}")
     } else {
-        format!("{:0>width$x}", n, width = width)
+        format!("{n:0>width$x}")
     }
 }
 

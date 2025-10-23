@@ -1,12 +1,12 @@
-use nu_cmd_base::input_handler::{operate, CellPathOnlyArgs};
+use nu_cmd_base::input_handler::{CellPathOnlyArgs, operate};
 use nu_engine::command_prelude::*;
 
 use percent_encoding::percent_decode_str;
 
 #[derive(Clone)]
-pub struct SubCommand;
+pub struct UrlDecode;
 
-impl Command for SubCommand {
+impl Command for UrlDecode {
     fn name(&self) -> &str {
         "url decode"
     }
@@ -51,7 +51,7 @@ impl Command for SubCommand {
         operate(action, args, input, call.head, engine_state.signals())
     }
 
-    fn examples(&self) -> Vec<Example> {
+    fn examples(&self) -> Vec<Example<'_>> {
         vec![
             Example {
                 description: "Decode a url with escape characters",
@@ -114,6 +114,6 @@ mod test {
     fn test_examples() {
         use crate::test_examples;
 
-        test_examples(SubCommand {})
+        test_examples(UrlDecode {})
     }
 }

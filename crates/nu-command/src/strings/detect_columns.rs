@@ -45,7 +45,7 @@ impl Command for DetectColumns {
         vec!["split", "tabular"]
     }
 
-    fn examples(&self) -> Vec<Example> {
+    fn examples(&self) -> Vec<Example<'_>> {
         vec![
             Example {
                 description: "use --guess if you find default algorithm not working",
@@ -72,20 +72,17 @@ none             8150224         4   8150220   1% /mnt/c' | detect columns --gue
             },
             Example {
                 description: "",
-                example:
-                    "$'c1 c2 c3 c4 c5(char nl)a b c d e' | detect columns --combine-columns 0..1 ",
+                example: "$'c1 c2 c3 c4 c5(char nl)a b c d e' | detect columns --combine-columns 0..1 ",
                 result: None,
             },
             Example {
                 description: "Splits a multi-line string into columns with headers detected",
-                example:
-                    "$'c1 c2 c3 c4 c5(char nl)a b c d e' | detect columns --combine-columns -2..-1 ",
+                example: "$'c1 c2 c3 c4 c5(char nl)a b c d e' | detect columns --combine-columns -2..-1 ",
                 result: None,
             },
             Example {
                 description: "Splits a multi-line string into columns with headers detected",
-                example:
-                    "$'c1 c2 c3 c4 c5(char nl)a b c d e' | detect columns --combine-columns 2.. ",
+                example: "$'c1 c2 c3 c4 c5(char nl)a b c d e' | detect columns --combine-columns 2.. ",
                 result: None,
             },
             Example {
@@ -240,6 +237,7 @@ fn detect_columns(
     args: Arguments,
 ) -> Result<PipelineData, ShellError> {
     let name_span = call.head;
+    let input_span = input.span().unwrap_or(Span::unknown());
     let input = input.collect_string("", &args.config)?;
 
     let input: Vec<_> = input
@@ -314,11 +312,20 @@ fn detect_columns(
                     }
                 }
 
-                match &args.range {
+                let has_column_duplicates = record.columns().duplicates().count() > 0;
+                if has_column_duplicates {
+                    return Err(ShellError::ColumnDetectionFailure {
+                        bad_value: input_span,
+                        failure_site: name_span,
+                    });
+                }
+
+                Ok(match &args.range {
                     Some(range) => merge_record(record, range, name_span),
                     None => Value::record(record, name_span),
-                }
+                })
             })
+            .collect::<Result<Vec<_>, _>>()?
             .into_pipeline_data(call.head, engine_state.signals().clone()))
     } else {
         Ok(PipelineData::empty())

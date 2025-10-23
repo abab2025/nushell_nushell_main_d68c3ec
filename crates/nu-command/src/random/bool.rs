@@ -1,11 +1,10 @@
 use nu_engine::command_prelude::*;
-
-use rand::prelude::{thread_rng, Rng};
+use rand::random_bool;
 
 #[derive(Clone)]
-pub struct SubCommand;
+pub struct RandomBool;
 
-impl Command for SubCommand {
+impl Command for RandomBool {
     fn name(&self) -> &str {
         "random bool"
     }
@@ -41,7 +40,7 @@ impl Command for SubCommand {
         bool(engine_state, stack, call)
     }
 
-    fn examples(&self) -> Vec<Example> {
+    fn examples(&self) -> Vec<Example<'_>> {
         vec![
             Example {
                 description: "Generate a random boolean value",
@@ -77,10 +76,9 @@ fn bool(
         }
     }
 
-    let mut rng = thread_rng();
-    let bool_result: bool = rng.gen_bool(probability);
+    let bool_result: bool = random_bool(probability);
 
-    Ok(PipelineData::Value(Value::bool(bool_result, span), None))
+    Ok(PipelineData::value(Value::bool(bool_result, span), None))
 }
 
 #[cfg(test)]
@@ -91,6 +89,6 @@ mod test {
     fn test_examples() {
         use crate::test_examples;
 
-        test_examples(SubCommand {})
+        test_examples(RandomBool {})
     }
 }
