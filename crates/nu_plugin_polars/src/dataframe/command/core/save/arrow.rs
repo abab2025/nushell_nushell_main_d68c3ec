@@ -1,30 +1,42 @@
-use std::{fs::File, path::Path};
+use std::{fs::File, path::PathBuf};
 
+use log::debug;
 use nu_plugin::EvaluatedCall;
-use nu_protocol::{ShellError, Span};
-use polars::prelude::{IpcWriter, SerWriter};
-use polars_io::ipc::IpcWriterOptions;
+use nu_protocol::ShellError;
+use polars::prelude::{IpcWriter, IpcWriterOptions, SerWriter, SinkOptions};
 
-use crate::values::{NuDataFrame, NuLazyFrame};
+use crate::{
+    command::core::resource::Resource,
+    values::{NuDataFrame, NuLazyFrame},
+};
 
 use super::polars_file_save_error;
 
 pub(crate) fn command_lazy(
     _call: &EvaluatedCall,
     lazy: &NuLazyFrame,
-    file_path: &Path,
-    file_span: Span,
+    resource: Resource,
 ) -> Result<(), ShellError> {
+    let file_path = resource.as_string();
+    let file_span = resource.span;
+    debug!("Writing ipc file {file_path}");
     lazy.to_polars()
-        .sink_ipc(file_path, IpcWriterOptions::default())
+        .sink_ipc(
+            resource.clone().into(),
+            IpcWriterOptions::default(),
+            resource.cloud_options,
+            SinkOptions::default(),
+        )
+        .and_then(|l| l.collect())
+        .map(|_| {
+            debug!("Wrote ipc file {file_path}");
+        })
         .map_err(|e| polars_file_save_error(e, file_span))
 }
 
-pub(crate) fn command_eager(
-    df: &NuDataFrame,
-    file_path: &Path,
-    file_span: Span,
-) -> Result<(), ShellError> {
+pub(crate) fn command_eager(df: &NuDataFrame, resource: Resource) -> Result<(), ShellError> {
+    let file_span = resource.span;
+    let file_path: PathBuf = resource.try_into()?;
     let mut file = File::create(file_path).map_err(|e| ShellError::GenericError {
         error: format!("Error with file name: {e}"),
         msg: "".into(),

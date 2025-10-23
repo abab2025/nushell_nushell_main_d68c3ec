@@ -1,15 +1,17 @@
-use crate::util::eval_source;
+use crate::util::{eval_source, print_pipeline};
 use log::{info, trace};
-use nu_engine::{convert_env_values, eval_block};
+use nu_engine::eval_block;
 use nu_parser::parse;
 use nu_path::canonicalize_with;
 use nu_protocol::{
-    cli_error::report_compile_error,
+    PipelineData, ShellError, Span, Value,
     debugger::WithoutDebug,
     engine::{EngineState, Stack, StateWorkingSet},
-    report_parse_error, report_parse_warning, PipelineData, ShellError, Span, Value,
+    report_error::report_compile_error,
+    report_parse_error, report_parse_warning,
+    shell_error::io::*,
 };
-use std::sync::Arc;
+use std::{path::PathBuf, sync::Arc};
 
 /// Entry point for evaluating a file.
 ///
@@ -22,16 +24,25 @@ pub fn evaluate_file(
     stack: &mut Stack,
     input: PipelineData,
 ) -> Result<(), ShellError> {
-    // Convert environment variables from Strings to Values and store them in the engine state.
-    convert_env_values(engine_state, stack)?;
-
     let cwd = engine_state.cwd_as_string(Some(stack))?;
 
-    let file_path =
-        canonicalize_with(&path, cwd).map_err(|err| ShellError::FileNotFoundCustom {
-            msg: format!("Could not access file '{path}': {err}"),
-            span: Span::unknown(),
-        })?;
+    let file_path = {
+        match canonicalize_with(&path, cwd) {
+            Ok(t) => Ok(t),
+            Err(err) => {
+                let cmdline = format!("nu {path} {}", args.join(" "));
+                let mut working_set = StateWorkingSet::new(engine_state);
+                let file_id = working_set.add_file("<commandline>".into(), cmdline.as_bytes());
+                let span = working_set
+                    .get_span_for_file(file_id)
+                    .subspan(3, path.len() + 3)
+                    .expect("<commandline> to contain script path");
+                engine_state.merge_delta(working_set.render())?;
+                let e = IoError::new(err.not_found_as(NotFound::File), span, PathBuf::from(&path));
+                Err(e)
+            }
+        }
+    }?;
 
     let file_path_str = file_path
         .to_str()
@@ -43,18 +54,24 @@ pub fn evaluate_file(
             span: Span::unknown(),
         })?;
 
-    let file = std::fs::read(&file_path).map_err(|err| ShellError::FileNotFoundCustom {
-        msg: format!("Could not read file '{file_path_str}': {err}"),
-        span: Span::unknown(),
+    let file = std::fs::read(&file_path).map_err(|err| {
+        IoError::new_internal_with_path(
+            err.not_found_as(NotFound::File),
+            "Could not read file",
+            nu_protocol::location!(),
+            file_path.clone(),
+        )
     })?;
     engine_state.file = Some(file_path.clone());
 
-    let parent = file_path
-        .parent()
-        .ok_or_else(|| ShellError::FileNotFoundCustom {
-            msg: format!("The file path '{file_path_str}' does not have a parent"),
-            span: Span::unknown(),
-        })?;
+    let parent = file_path.parent().ok_or_else(|| {
+        IoError::new_internal_with_path(
+            ErrorKind::DirectoryNotFound,
+            "The file path does not have a parent",
+            nu_protocol::location!(),
+            file_path.clone(),
+        )
+    })?;
 
     stack.add_env_var(
         "FILE_PWD".to_string(),
@@ -74,7 +91,7 @@ pub fn evaluate_file(
         .expect("internal error: missing filename");
 
     let mut working_set = StateWorkingSet::new(engine_state);
-    trace!("parsing file: {}", file_path_str);
+    trace!("parsing file: {file_path_str}");
     let block = parse(&mut working_set, Some(file_path_str), &file, false);
 
     if let Some(warning) = working_set.parse_warnings.first() {
@@ -89,7 +106,7 @@ pub fn evaluate_file(
 
     if let Some(err) = working_set.compile_errors.first() {
         report_compile_error(&working_set, err);
-        // Not a fatal error, for now
+        std::process::exit(1);
     }
 
     // Look for blocks whose name starts with "main" and replace it with the filename.
@@ -109,7 +126,9 @@ pub fn evaluate_file(
     let exit_code = if engine_state.find_decl(b"main", &[]).is_some() {
         // Evaluate the file, but don't run main yet.
         let pipeline =
-            match eval_block::<WithoutDebug>(engine_state, stack, &block, PipelineData::empty()) {
+            match eval_block::<WithoutDebug>(engine_state, stack, &block, PipelineData::empty())
+                .map(|p| p.body)
+            {
                 Ok(data) => data,
                 Err(ShellError::Return { .. }) => {
                     // Allow early return before main is run.
@@ -119,7 +138,7 @@ pub fn evaluate_file(
             };
 
         // Print the pipeline output of the last command of the file.
-        pipeline.print(engine_state, stack, true, false)?;
+        print_pipeline(engine_state, stack, pipeline, true)?;
 
         // Invoke the main command with arguments.
         // Arguments with whitespaces are quoted, thus can be safely concatenated by whitespace.

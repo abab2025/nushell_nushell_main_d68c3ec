@@ -1,4 +1,3 @@
-use super::util::get_rest_for_glob_pattern;
 use crate::{DirBuilder, DirInfo};
 use chrono::{DateTime, Local, LocalResult, TimeZone, Utc};
 use nu_engine::glob_from;
@@ -6,16 +5,18 @@ use nu_engine::glob_from;
 use nu_engine::{command_prelude::*, env::current_dir};
 use nu_glob::MatchOptions;
 use nu_path::{expand_path_with, expand_to_real_path};
-use nu_protocol::{DataSource, NuGlob, PipelineMetadata, Signals};
+use nu_protocol::{
+    DataSource, NuGlob, PipelineMetadata, Signals,
+    shell_error::{self, io::IoError},
+};
 use pathdiff::diff_paths;
 use rayon::prelude::*;
-
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::{
+    cmp::Ordering,
     path::PathBuf,
-    sync::mpsc,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, mpsc},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -34,8 +35,6 @@ struct Args {
     use_threads: bool,
     call_span: Span,
 }
-
-const GLOB_CHARS: &[char] = &['*', '?', '['];
 
 impl Command for Ls {
     fn name(&self) -> &str {
@@ -114,7 +113,7 @@ impl Command for Ls {
             call_span,
         };
 
-        let pattern_arg = get_rest_for_glob_pattern(engine_state, stack, call, 0)?;
+        let pattern_arg = call.rest::<Spanned<NuGlob>>(engine_state, stack, 0)?;
         let input_pattern_arg = if !call.has_positional_args(stack, 0) {
             None
         } else {
@@ -128,7 +127,7 @@ impl Command for Ls {
                         engine_state.signals().clone(),
                         PipelineMetadata {
                             data_source: DataSource::Ls,
-                            content_type: None,
+                            ..Default::default()
                         },
                     ),
             ),
@@ -153,14 +152,14 @@ impl Command for Ls {
                         engine_state.signals().clone(),
                         PipelineMetadata {
                             data_source: DataSource::Ls,
-                            content_type: None,
+                            ..Default::default()
                         },
                     ))
             }
         }
     }
 
-    fn examples(&self) -> Vec<Example> {
+    fn examples(&self) -> Vec<Example<'_>> {
         vec![
             Example {
                 description: "List visible files in the current directory",
@@ -193,20 +192,17 @@ impl Command for Ls {
                 result: None,
             },
             Example {
-                description:
-                    "List only the names (not paths) of all dirs in your home directory which have not been modified in 7 days",
+                description: "List only the names (not paths) of all dirs in your home directory which have not been modified in 7 days",
                 example: "ls -as ~ | where type == dir and modified < ((date now) - 7day)",
                 result: None,
             },
             Example {
-                description:
-                    "Recursively list all files and subdirectories under the current directory using a glob pattern",
+                description: "Recursively list all files and subdirectories under the current directory using a glob pattern",
                 example: "ls -a **/*",
                 result: None,
             },
             Example {
-                description:
-                    "Recursively list *.rs and *.toml files using the glob command",
+                description: "Recursively list *.rs and *.toml files using the glob command",
                 example: "ls ...(glob **/*.{rs,toml})",
                 result: None,
             },
@@ -258,10 +254,12 @@ fn ls_for_one_pattern(
         if let Some(path) = pattern_arg {
             // it makes no sense to list an empty string.
             if path.item.as_ref().is_empty() {
-                return Err(ShellError::FileNotFoundCustom {
-                    msg: "empty string('') directory or file does not exist".to_string(),
-                    span: path.span,
-                });
+                return Err(ShellError::Io(IoError::new_with_additional_context(
+                    shell_error::io::ErrorKind::from_std(std::io::ErrorKind::NotFound),
+                    path.span,
+                    PathBuf::from(path.item.to_string()),
+                    "empty string('') directory or file does not exist",
+                )));
             }
             match path.item {
                 NuGlob::DoNotExpand(p) => Some(Spanned {
@@ -287,31 +285,13 @@ fn ls_for_one_pattern(
                 nu_path::expand_path_with(pat.item.as_ref(), &cwd, pat.item.is_expand());
             // Avoid checking and pushing "*" to the path when directory (do not show contents) flag is true
             if !directory && tmp_expanded.is_dir() {
-                if permission_denied(&tmp_expanded) {
-                    #[cfg(unix)]
-                    let error_msg = format!(
-                        "The permissions of {:o} do not allow access for this user",
-                        tmp_expanded
-                            .metadata()
-                            .expect("this shouldn't be called since we already know there is a dir")
-                            .permissions()
-                            .mode()
-                            & 0o0777
-                    );
-                    #[cfg(not(unix))]
-                    let error_msg = String::from("Permission denied");
-                    return Err(ShellError::GenericError {
-                        error: "Permission denied".into(),
-                        msg: error_msg,
-                        span: Some(p_tag),
-                        help: None,
-                        inner: vec![],
-                    });
-                }
-                if is_empty_dir(&tmp_expanded) {
+                if read_dir(tmp_expanded, p_tag, use_threads, signals.clone())?
+                    .next()
+                    .is_none()
+                {
                     return Ok(Value::test_nothing().into_pipeline_data());
                 }
-                just_read_dir = !(pat.item.is_expand() && pat.item.as_ref().contains(GLOB_CHARS));
+                just_read_dir = !(pat.item.is_expand() && nu_glob::is_glob(pat.item.as_ref()));
             }
 
             // it's absolute path if:
@@ -327,7 +307,10 @@ fn ls_for_one_pattern(
             // Avoid pushing "*" to the default path when directory (do not show contents) flag is true
             if directory {
                 (NuGlob::Expand(".".to_string()), false)
-            } else if is_empty_dir(&cwd) {
+            } else if read_dir(cwd.clone(), p_tag, use_threads, signals.clone())?
+                .next()
+                .is_none()
+            {
                 return Ok(Value::test_nothing().into_pipeline_data());
             } else {
                 (NuGlob::Expand("*".to_string()), false)
@@ -336,10 +319,11 @@ fn ls_for_one_pattern(
     };
 
     let hidden_dir_specified = is_hidden_dir(pattern_arg.as_ref());
+
     let path = pattern_arg.into_spanned(p_tag);
     let (prefix, paths) = if just_read_dir {
         let expanded = nu_path::expand_path_with(path.item.as_ref(), &cwd, path.item.is_expand());
-        let paths = read_dir(&expanded)?;
+        let paths = read_dir(expanded.clone(), p_tag, use_threads, signals.clone())?;
         // just need to read the directory, so prefix is path itself.
         (Some(expanded), paths)
     } else {
@@ -352,11 +336,13 @@ fn ls_for_one_pattern(
             };
             Some(glob_options)
         };
-        glob_from(&path, &cwd, call_span, glob_options)?
+        glob_from(&path, &cwd, call_span, glob_options, signals.clone())?
     };
 
     let mut paths_peek = paths.peekable();
-    if paths_peek.peek().is_none() {
+    let no_matches = paths_peek.peek().is_none();
+    signals.check(&call_span)?;
+    if no_matches {
         return Err(ShellError::GenericError {
             error: format!("No matches found for {:?}", path.item),
             msg: "Pattern, file or folder not found".into(),
@@ -371,47 +357,55 @@ fn ls_for_one_pattern(
     let signals_clone = signals.clone();
 
     let pool = if use_threads {
-        let count = std::thread::available_parallelism()?.get();
+        let count = std::thread::available_parallelism()
+            .map_err(|err| {
+                IoError::new_with_additional_context(
+                    err,
+                    call_span,
+                    None,
+                    "Could not get available parallelism",
+                )
+            })?
+            .get();
         create_pool(count)?
     } else {
         create_pool(1)?
     };
 
     pool.install(|| {
-        paths_peek
-            .par_bridge()
-            .filter_map(move |x| match x {
-                Ok(path) => {
-                    let metadata = match std::fs::symlink_metadata(&path) {
-                        Ok(metadata) => Some(metadata),
-                        Err(_) => None,
-                    };
-                    let hidden_dir_clone = Arc::clone(&hidden_dirs);
-                    let mut hidden_dir_mutex = hidden_dir_clone
-                        .lock()
-                        .expect("Unable to acquire lock for hidden_dirs");
-                    if path_contains_hidden_folder(&path, &hidden_dir_mutex) {
-                        return None;
-                    }
-
-                    if !all && !hidden_dir_specified && is_hidden_dir(&path) {
-                        if path.is_dir() {
-                            hidden_dir_mutex.push(path);
-                            drop(hidden_dir_mutex);
+        rayon::spawn(move || {
+            let result = paths_peek
+                .par_bridge()
+                .filter_map(move |x| match x {
+                    Ok(path) => {
+                        let metadata = std::fs::symlink_metadata(&path).ok();
+                        let hidden_dir_clone = Arc::clone(&hidden_dirs);
+                        let mut hidden_dir_mutex = hidden_dir_clone
+                            .lock()
+                            .expect("Unable to acquire lock for hidden_dirs");
+                        if path_contains_hidden_folder(&path, &hidden_dir_mutex) {
+                            return None;
                         }
-                        return None;
-                    }
 
-                    let display_name = if short_names {
-                        path.file_name().map(|os| os.to_string_lossy().to_string())
-                    } else if full_paths || absolute_path {
-                        Some(path.to_string_lossy().to_string())
-                    } else if let Some(prefix) = &prefix {
-                        if let Ok(remainder) = path.strip_prefix(prefix) {
-                            if directory {
-                                // When the path is the same as the cwd, path_diff should be "."
-                                let path_diff =
-                                    if let Some(path_diff_not_dot) = diff_paths(&path, &cwd) {
+                        if !all && !hidden_dir_specified && is_hidden_dir(&path) {
+                            if path.is_dir() {
+                                hidden_dir_mutex.push(path);
+                                drop(hidden_dir_mutex);
+                            }
+                            return None;
+                        }
+
+                        let display_name = if short_names {
+                            path.file_name().map(|os| os.to_string_lossy().to_string())
+                        } else if full_paths || absolute_path {
+                            Some(path.to_string_lossy().to_string())
+                        } else if let Some(prefix) = &prefix {
+                            if let Ok(remainder) = path.strip_prefix(prefix) {
+                                if directory {
+                                    // When the path is the same as the cwd, path_diff should be "."
+                                    let path_diff = if let Some(path_diff_not_dot) =
+                                        diff_paths(&path, &cwd)
+                                    {
                                         let path_diff_not_dot = path_diff_not_dot.to_string_lossy();
                                         if path_diff_not_dot.is_empty() {
                                             ".".to_string()
@@ -422,88 +416,79 @@ fn ls_for_one_pattern(
                                         path.to_string_lossy().to_string()
                                     };
 
-                                Some(path_diff)
-                            } else {
-                                let new_prefix = if let Some(pfx) = diff_paths(prefix, &cwd) {
-                                    pfx
+                                    Some(path_diff)
                                 } else {
-                                    prefix.to_path_buf()
-                                };
+                                    let new_prefix = if let Some(pfx) = diff_paths(prefix, &cwd) {
+                                        pfx
+                                    } else {
+                                        prefix.to_path_buf()
+                                    };
 
-                                Some(new_prefix.join(remainder).to_string_lossy().to_string())
+                                    Some(new_prefix.join(remainder).to_string_lossy().to_string())
+                                }
+                            } else {
+                                Some(path.to_string_lossy().to_string())
                             }
                         } else {
                             Some(path.to_string_lossy().to_string())
                         }
-                    } else {
-                        Some(path.to_string_lossy().to_string())
+                        .ok_or_else(|| ShellError::GenericError {
+                            error: format!("Invalid file name: {:}", path.to_string_lossy()),
+                            msg: "invalid file name".into(),
+                            span: Some(call_span),
+                            help: None,
+                            inner: vec![],
+                        });
+
+                        match display_name {
+                            Ok(name) => {
+                                let entry = dir_entry_dict(
+                                    &path,
+                                    &name,
+                                    metadata.as_ref(),
+                                    call_span,
+                                    long,
+                                    du,
+                                    &signals_clone,
+                                    use_mime_type,
+                                    args.full_paths,
+                                );
+                                match entry {
+                                    Ok(value) => Some(value),
+                                    Err(err) => Some(Value::error(err, call_span)),
+                                }
+                            }
+                            Err(err) => Some(Value::error(err, call_span)),
+                        }
                     }
-                    .ok_or_else(|| ShellError::GenericError {
-                        error: format!("Invalid file name: {:}", path.to_string_lossy()),
-                        msg: "invalid file name".into(),
+                    Err(err) => Some(Value::error(err, call_span)),
+                })
+                .try_for_each(|stream| {
+                    tx.send(stream).map_err(|e| ShellError::GenericError {
+                        error: "Error streaming data".into(),
+                        msg: e.to_string(),
                         span: Some(call_span),
                         help: None,
                         inner: vec![],
-                    });
-
-                    match display_name {
-                        Ok(name) => {
-                            let entry = dir_entry_dict(
-                                &path,
-                                &name,
-                                metadata.as_ref(),
-                                call_span,
-                                long,
-                                du,
-                                &signals_clone,
-                                use_mime_type,
-                                args.full_paths,
-                            );
-                            match entry {
-                                Ok(value) => Some(value),
-                                Err(err) => Some(Value::error(err, call_span)),
-                            }
-                        }
-                        Err(err) => Some(Value::error(err, call_span)),
-                    }
-                }
-                Err(err) => Some(Value::error(err, call_span)),
-            })
-            .try_for_each(|stream| {
-                tx.send(stream).map_err(|e| ShellError::GenericError {
-                    error: "Error streaming data".into(),
-                    msg: e.to_string(),
+                    })
+                })
+                .map_err(|err| ShellError::GenericError {
+                    error: "Unable to create a rayon pool".into(),
+                    msg: err.to_string(),
                     span: Some(call_span),
                     help: None,
                     inner: vec![],
-                })
-            })
-    })
-    .map_err(|err| ShellError::GenericError {
-        error: "Unable to create a rayon pool".into(),
-        msg: err.to_string(),
-        span: Some(call_span),
-        help: None,
-        inner: vec![],
-    })?;
+                });
+
+            if let Err(error) = result {
+                let _ = tx.send(Value::error(error, call_span));
+            }
+        });
+    });
 
     Ok(rx
         .into_iter()
         .into_pipeline_data(call_span, signals.clone()))
-}
-
-fn permission_denied(dir: impl AsRef<Path>) -> bool {
-    match dir.as_ref().read_dir() {
-        Err(e) => matches!(e.kind(), std::io::ErrorKind::PermissionDenied),
-        Ok(_) => false,
-    }
-}
-
-fn is_empty_dir(dir: impl AsRef<Path>) -> bool {
-    match dir.as_ref().read_dir() {
-        Err(_) => true,
-        Ok(mut s) => s.next().is_none(),
-    }
 }
 
 fn is_hidden_dir(dir: impl AsRef<Path>) -> bool {
@@ -613,78 +598,74 @@ pub(crate) fn dir_entry_dict(
         record.push("type", Value::nothing(span));
     }
 
-    if long {
-        if let Some(md) = metadata {
-            record.push(
-                "target",
-                if md.file_type().is_symlink() {
-                    if let Ok(path_to_link) = filename.read_link() {
-                        // Actually `filename` should always have a parent because it's a symlink.
-                        // But for safety, we check `filename.parent().is_some()` first.
-                        if full_symlink_target && filename.parent().is_some() {
-                            Value::string(
-                                expand_path_with(
-                                    path_to_link,
-                                    filename
-                                        .parent()
-                                        .expect("already check the filename have a parent"),
-                                    true,
-                                )
-                                .to_string_lossy(),
-                                span,
+    if long && let Some(md) = metadata {
+        record.push(
+            "target",
+            if md.file_type().is_symlink() {
+                if let Ok(path_to_link) = filename.read_link() {
+                    // Actually `filename` should always have a parent because it's a symlink.
+                    // But for safety, we check `filename.parent().is_some()` first.
+                    if full_symlink_target && filename.parent().is_some() {
+                        Value::string(
+                            expand_path_with(
+                                path_to_link,
+                                filename
+                                    .parent()
+                                    .expect("already check the filename have a parent"),
+                                true,
                             )
-                        } else {
-                            Value::string(path_to_link.to_string_lossy(), span)
-                        }
+                            .to_string_lossy(),
+                            span,
+                        )
                     } else {
-                        Value::string("Could not obtain target file's path", span)
+                        Value::string(path_to_link.to_string_lossy(), span)
                     }
                 } else {
-                    Value::nothing(span)
-                },
-            )
-        }
+                    Value::string("Could not obtain target file's path", span)
+                }
+            } else {
+                Value::nothing(span)
+            },
+        )
     }
 
-    if long {
-        if let Some(md) = metadata {
-            record.push("readonly", Value::bool(md.permissions().readonly(), span));
+    if long && let Some(md) = metadata {
+        record.push("readonly", Value::bool(md.permissions().readonly(), span));
 
-            #[cfg(unix)]
-            {
-                use nu_utils::filesystem::users;
-                use std::os::unix::fs::MetadataExt;
+        #[cfg(unix)]
+        {
+            use nu_utils::filesystem::users;
+            use std::os::unix::fs::MetadataExt;
 
-                let mode = md.permissions().mode();
-                record.push(
-                    "mode",
-                    Value::string(umask::Mode::from(mode).to_string(), span),
-                );
+            let mode = md.permissions().mode();
+            record.push(
+                "mode",
+                Value::string(umask::Mode::from(mode).to_string(), span),
+            );
 
-                let nlinks = md.nlink();
-                record.push("num_links", Value::int(nlinks as i64, span));
+            let nlinks = md.nlink();
+            record.push("num_links", Value::int(nlinks as i64, span));
 
-                let inode = md.ino();
-                record.push("inode", Value::int(inode as i64, span));
+            let inode = md.ino();
+            record.push("inode", Value::int(inode as i64, span));
 
-                record.push(
-                    "user",
-                    if let Some(user) = users::get_user_by_uid(md.uid().into()) {
-                        Value::string(user.name, span)
-                    } else {
-                        Value::int(md.uid().into(), span)
-                    },
-                );
+            record.push(
+                "user",
+                if let Some(user) = users::get_user_by_uid(md.uid().into()) {
+                    Value::string(user.name, span)
+                } else {
+                    Value::int(md.uid().into(), span)
+                },
+            );
 
-                record.push(
-                    "group",
-                    if let Some(group) = users::get_group_by_gid(md.gid().into()) {
-                        Value::string(group.name, span)
-                    } else {
-                        Value::int(md.gid().into(), span)
-                    },
-                );
-            }
+            record.push(
+                "group",
+                if let Some(group) = users::get_group_by_gid(md.gid().into()) {
+                    Value::string(group.name, span)
+                } else {
+                    Value::int(md.gid().into(), span)
+                },
+            );
         }
     }
 
@@ -729,20 +710,20 @@ pub(crate) fn dir_entry_dict(
         if long {
             record.push("created", {
                 let mut val = Value::nothing(span);
-                if let Ok(c) = md.created() {
-                    if let Some(local) = try_convert_to_local_date_time(c) {
-                        val = Value::date(local.with_timezone(local.offset()), span);
-                    }
+                if let Ok(c) = md.created()
+                    && let Some(local) = try_convert_to_local_date_time(c)
+                {
+                    val = Value::date(local.with_timezone(local.offset()), span);
                 }
                 val
             });
 
             record.push("accessed", {
                 let mut val = Value::nothing(span);
-                if let Ok(a) = md.accessed() {
-                    if let Some(local) = try_convert_to_local_date_time(a) {
-                        val = Value::date(local.with_timezone(local.offset()), span)
-                    }
+                if let Ok(a) = md.accessed()
+                    && let Some(local) = try_convert_to_local_date_time(a)
+                {
+                    val = Value::date(local.with_timezone(local.offset()), span)
                 }
                 val
             });
@@ -750,10 +731,10 @@ pub(crate) fn dir_entry_dict(
 
         record.push("modified", {
             let mut val = Value::nothing(span);
-            if let Ok(m) = md.modified() {
-                if let Some(local) = try_convert_to_local_date_time(m) {
-                    val = Value::date(local.with_timezone(local.offset()), span);
-                }
+            if let Ok(m) = md.modified()
+                && let Some(local) = try_convert_to_local_date_time(m)
+            {
+                val = Value::date(local.with_timezone(local.offset()), span);
             }
             val
         })
@@ -811,11 +792,12 @@ fn unix_time_to_local_date_time(secs: i64) -> Option<DateTime<Local>> {
 mod windows_helper {
     use super::*;
 
+    use nu_protocol::shell_error;
     use std::os::windows::prelude::OsStrExt;
     use windows::Win32::Foundation::FILETIME;
     use windows::Win32::Storage::FileSystem::{
-        FindFirstFileW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_READONLY,
-        FILE_ATTRIBUTE_REPARSE_POINT, WIN32_FIND_DATAW,
+        FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_REPARSE_POINT, FindClose,
+        FindFirstFileW, WIN32_FIND_DATAW,
     };
     use windows::Win32::System::SystemServices::{
         IO_REPARSE_TAG_MOUNT_POINT, IO_REPARSE_TAG_SYMLINK,
@@ -873,7 +855,7 @@ mod windows_helper {
             );
         }
 
-        let file_size = (find_data.nFileSizeHigh as u64) << 32 | find_data.nFileSizeLow as u64;
+        let file_size = ((find_data.nFileSizeHigh as u64) << 32) | find_data.nFileSizeLow as u64;
         record.push("size", Value::filesize(file_size as i64, span));
 
         if long {
@@ -937,15 +919,20 @@ mod windows_helper {
                 windows::core::PCWSTR(filename_wide.as_ptr()),
                 &mut find_data,
             ) {
-                Ok(_) => Ok(find_data),
-                Err(e) => Err(ShellError::ReadingFile {
-                    msg: format!(
-                        "Could not read metadata for '{}':\n  '{}'",
-                        filename.to_string_lossy(),
-                        e
-                    ),
+                Ok(handle) => {
+                    // Don't forget to close the Find handle
+                    // https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-findfirstfilew#remarks
+                    // Assumption: WIN32_FIND_DATAW is a pure data struct, so we can let our
+                    // find_data outlive the handle.
+                    let _ = FindClose(handle);
+                    Ok(find_data)
+                }
+                Err(e) => Err(ShellError::Io(IoError::new_with_additional_context(
+                    shell_error::io::ErrorKind::from_std(std::io::ErrorKind::Other),
                     span,
-                }),
+                    PathBuf::from(filename),
+                    format!("Could not read metadata: {e}"),
+                ))),
             }
         }
     }
@@ -978,11 +965,31 @@ mod windows_helper {
 
 #[allow(clippy::type_complexity)]
 fn read_dir(
-    f: &Path,
+    f: PathBuf,
+    span: Span,
+    use_threads: bool,
+    signals: Signals,
 ) -> Result<Box<dyn Iterator<Item = Result<PathBuf, ShellError>> + Send>, ShellError> {
-    let iter = f.read_dir()?.map(|d| {
-        d.map(|r| r.path())
-            .map_err(|e| ShellError::IOError { msg: e.to_string() })
-    });
-    Ok(Box::new(iter))
+    let signals_clone = signals.clone();
+    let items = f
+        .read_dir()
+        .map_err(|err| IoError::new(err, span, f.clone()))?
+        .map(move |d| {
+            signals_clone.check(&span)?;
+            d.map(|r| r.path())
+                .map_err(|err| IoError::new(err, span, f.clone()))
+                .map_err(ShellError::from)
+        });
+    if !use_threads {
+        let mut collected = items.collect::<Vec<_>>();
+        signals.check(&span)?;
+        collected.sort_by(|a, b| match (a, b) {
+            (Ok(a), Ok(b)) => a.cmp(b),
+            (Ok(_), Err(_)) => Ordering::Greater,
+            (Err(_), Ok(_)) => Ordering::Less,
+            (Err(_), Err(_)) => Ordering::Equal,
+        });
+        return Ok(Box::new(collected.into_iter()));
+    }
+    Ok(Box::new(items))
 }

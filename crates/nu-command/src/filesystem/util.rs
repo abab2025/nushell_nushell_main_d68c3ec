@@ -1,18 +1,5 @@
 use dialoguer::Input;
-use nu_engine::{command_prelude::*, get_eval_expression};
-use nu_protocol::{FromValue, NuGlob};
-use std::{
-    error::Error,
-    path::{Path, PathBuf},
-};
-
-#[derive(Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub struct Resource {
-    pub at: usize,
-    pub location: PathBuf,
-}
-
-impl Resource {}
+use std::error::Error;
 
 pub fn try_interaction(
     interactive: bool,
@@ -57,54 +44,4 @@ fn get_interactive_confirmation(prompt: String) -> Result<bool, Box<dyn Error>> 
     } else {
         Ok(false)
     }
-}
-
-/// Return `Some(true)` if the last change time of the `src` old than the `dst`,
-/// otherwisie return `Some(false)`. Return `None` if the `src` or `dst` doesn't exist.
-#[allow(dead_code)]
-pub fn is_older(src: &Path, dst: &Path) -> Option<bool> {
-    if !dst.exists() || !src.exists() {
-        return None;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        let src_ctime = std::fs::metadata(src)
-            .map(|m| m.ctime())
-            .unwrap_or(i64::MIN);
-        let dst_ctime = std::fs::metadata(dst)
-            .map(|m| m.ctime())
-            .unwrap_or(i64::MAX);
-        Some(src_ctime <= dst_ctime)
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        let src_ctime = std::fs::metadata(src)
-            .map(|m| m.last_write_time())
-            .unwrap_or(u64::MIN);
-        let dst_ctime = std::fs::metadata(dst)
-            .map(|m| m.last_write_time())
-            .unwrap_or(u64::MAX);
-        Some(src_ctime <= dst_ctime)
-    }
-}
-
-/// Get rest arguments from given `call`, starts with `starting_pos`.
-///
-/// It's similar to `call.rest`, except that it always returns NuGlob.
-pub fn get_rest_for_glob_pattern(
-    engine_state: &EngineState,
-    stack: &mut Stack,
-    call: &Call,
-    starting_pos: usize,
-) -> Result<Vec<Spanned<NuGlob>>, ShellError> {
-    let eval_expression = get_eval_expression(engine_state);
-
-    call.rest_iter_flattened(engine_state, stack, eval_expression, starting_pos)?
-        .into_iter()
-        // This used to be much more complex, but I think `FromValue` should be able to handle the
-        // nuance here.
-        .map(FromValue::from_value)
-        .collect()
 }

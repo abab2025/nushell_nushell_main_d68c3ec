@@ -1,6 +1,7 @@
-use crate::repl::tests::{fail_test, run_test, run_test_contains, TestResult};
+use crate::repl::tests::{TestResult, fail_test, run_test, run_test_contains};
 use nu_test_support::nu;
 use pretty_assertions::assert_eq;
+use rstest::rstest;
 
 #[test]
 fn no_scope_leak1() -> TestResult {
@@ -49,7 +50,7 @@ fn def_twice_should_fail() -> TestResult {
 
 #[test]
 fn missing_parameters() -> TestResult {
-    fail_test(r#"def foo {}"#, "Missing required positional")
+    fail_test(r#"def foo {}"#, "expected [ or (")
 }
 
 #[test]
@@ -73,10 +74,21 @@ fn custom_switch1() -> TestResult {
     )
 }
 
-#[test]
-fn custom_flag_with_type_checking() -> TestResult {
+#[rstest]
+fn custom_flag_with_type_checking(
+    #[values(
+        ("int", "\"3\""),
+        ("int", "null"),
+        ("record<i: int>", "{i: \"\"}"),
+        ("list<int>", "[\"\"]")
+    )]
+    type_sig_value: (&str, &str),
+    #[values("--dry-run", "-d")] flag: &str,
+) -> TestResult {
+    let (type_sig, value) = type_sig_value;
+
     fail_test(
-        r#"def florb [--dry-run: int] { $dry_run }; let y = "3"; florb --dry-run=$y"#,
+        &format!("def florb [{flag}: {type_sig}] {{}}; let y = {value}; florb {flag} $y"),
         "type_mismatch",
     )
 }
@@ -268,19 +280,31 @@ fn path_argument_dont_auto_expand_if_double_quoted() -> TestResult {
 }
 
 #[test]
+fn path_argument_dont_make_absolute_if_unquoted() -> TestResult {
+    #[cfg(windows)]
+    let expected = "..\\bar";
+    #[cfg(not(windows))]
+    let expected = "../bar";
+    run_test(
+        r#"def spam [foo: path] { echo $foo }; spam foo/.../bar"#,
+        expected,
+    )
+}
+
+#[test]
 fn dont_allow_implicit_casting_between_glob_and_string() -> TestResult {
     let _ = fail_test(
         r#"def spam [foo: string] { echo $foo }; let f: glob = 'aa'; spam $f"#,
-        "expected string",
+        "expected string, found glob",
     );
-    fail_test(
+    run_test(
         r#"def spam [foo: glob] { echo $foo }; let f = 'aa'; spam $f"#,
-        "can't convert",
+        "aa",
     )
 }
 
 #[test]
 fn allow_pass_negative_float() -> TestResult {
     run_test("def spam [val: float] { $val }; spam -1.4", "-1.4")?;
-    run_test("def spam [val: float] { $val }; spam -2", "-2")
+    run_test("def spam [val: float] { $val }; spam -2", "-2.0")
 }

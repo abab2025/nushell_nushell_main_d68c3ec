@@ -1,14 +1,14 @@
-use super::{record::RecordView, util::nu_style_to_tui, Layout, Orientation, View, ViewConfig};
+use super::{Layout, Orientation, View, ViewConfig, record::RecordView, util::nu_style_to_tui};
 use crate::{
     explore::ExploreConfig,
     nu_common::{collect_pipeline, run_command_with_value},
-    pager::{report::Report, Frame, Transition, ViewInfo},
+    pager::{Frame, Transition, ViewInfo, report::Report},
 };
 use anyhow::Result;
 use crossterm::event::{KeyCode, KeyEvent};
 use nu_protocol::{
-    engine::{EngineState, Stack},
     PipelineData, Value,
+    engine::{EngineState, Stack},
 };
 use ratatui::{
     layout::Rect,
@@ -16,6 +16,7 @@ use ratatui::{
     widgets::{BorderType, Borders, Paragraph},
 };
 use std::cmp::min;
+use unicode_width::UnicodeWidthStr;
 
 pub struct TryView {
     input: Value,
@@ -87,8 +88,8 @@ impl View for TryView {
 
         let mut input = self.command.as_str();
 
-        let max_cmd_len = min(input.len() as u16, cmd_input_area.width);
-        if input.len() as u16 > max_cmd_len {
+        let max_cmd_len = min(input.width() as u16, cmd_input_area.width);
+        if input.width() as u16 > max_cmd_len {
             // in such case we take last max_cmd_len chars
             let take_bytes = input
                 .chars()
@@ -109,7 +110,7 @@ impl View for TryView {
             let cur_w = area.x + 1 + 1 + 1 + max_cmd_len;
             let cur_w_max = area.x + 1 + 1 + 1 + area.width - 2 - 1 - 1 - 1 - 1;
             if cur_w < cur_w_max {
-                f.set_cursor(area.x + 1 + 1 + 1 + max_cmd_len, area.y + 1);
+                f.set_cursor_position((area.x + 1 + 1 + 1 + max_cmd_len, area.y + 1));
             }
         }
 
@@ -149,7 +150,7 @@ impl View for TryView {
         layout: &Layout,
         info: &mut ViewInfo,
         key: KeyEvent,
-    ) -> Option<Transition> {
+    ) -> Transition {
         if self.view_mode {
             let table = self
                 .table
@@ -160,28 +161,28 @@ impl View for TryView {
 
             if was_at_the_top && matches!(key.code, KeyCode::Up | KeyCode::PageUp) {
                 self.view_mode = false;
-                return Some(Transition::Ok);
+                return Transition::Ok;
             }
 
-            if matches!(key.code, KeyCode::Tab) {
+            if let KeyCode::Tab = key.code {
                 self.view_mode = false;
-                return Some(Transition::Ok);
+                return Transition::Ok;
             }
 
             let result = table.handle_input(engine_state, stack, layout, info, key);
 
             return match result {
-                Some(Transition::Ok | Transition::Cmd { .. }) => Some(Transition::Ok),
-                Some(Transition::Exit) => {
+                Transition::Ok | Transition::Cmd { .. } => Transition::Ok,
+                Transition::Exit => {
                     self.view_mode = false;
-                    Some(Transition::Ok)
+                    Transition::Ok
                 }
-                None => None,
+                Transition::None => Transition::None,
             };
         }
 
         match &key.code {
-            KeyCode::Esc => Some(Transition::Exit),
+            KeyCode::Esc => Transition::Exit,
             KeyCode::Backspace => {
                 if !self.command.is_empty() {
                     self.command.pop();
@@ -194,7 +195,7 @@ impl View for TryView {
                     }
                 }
 
-                Some(Transition::Ok)
+                Transition::Ok
             }
             KeyCode::Char(c) => {
                 self.command.push(*c);
@@ -206,14 +207,14 @@ impl View for TryView {
                     }
                 }
 
-                Some(Transition::Ok)
+                Transition::Ok
             }
             KeyCode::Down | KeyCode::Tab => {
                 if self.table.is_some() {
                     self.view_mode = true;
                 }
 
-                Some(Transition::Ok)
+                Transition::Ok
             }
             KeyCode::Enter => {
                 match self.try_run(engine_state, stack) {
@@ -221,9 +222,9 @@ impl View for TryView {
                     Err(err) => info.report = Some(Report::error(format!("Error: {err}"))),
                 }
 
-                Some(Transition::Ok)
+                Transition::Ok
             }
-            _ => None,
+            _ => Transition::None,
         }
     }
 
@@ -238,7 +239,7 @@ impl View for TryView {
     }
 
     fn show_data(&mut self, i: usize) -> bool {
-        self.table.as_mut().map_or(false, |v| v.show_data(i))
+        self.table.as_mut().is_some_and(|v| v.show_data(i))
     }
 }
 
