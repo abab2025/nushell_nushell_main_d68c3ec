@@ -178,7 +178,7 @@ wax = "0.6"
 which = "6.0.0"
 windows = "0.54"
 windows-sys = "0.48"
-winreg = "0.52"
+winreg = "0.55"
 
 [workspace.lints.clippy]
 # Warning: workspace lints affect library code as well as tests, so don't enable lints that would be too noisy in tests like that.
